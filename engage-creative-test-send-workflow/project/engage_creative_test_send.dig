@@ -1,4 +1,5 @@
 # Engage Studio creative test send. Generated projects use this file unchanged.
+# This workflow is the ONLY test-send path. Do not send through tdx engage campaign launch/resume.
 # No schedule. Nothing is read or exported unless config enabled and approved are both true.
 timezone: UTC
 

@@ -15,8 +15,9 @@ Engage Studio で作ったメールクリエイティブ（HTML 内に `profile.
 2. **宛先は `test.allowlist` のテスト宛先だけ。** export の email 列は `VALUES` で指定したテスト宛先から作る。顧客のメールアドレス列は使わない。
 3. **テスト専用の Always-On Campaign と接続を使う。** 本番の Campaign・接続・Workspace と同じ ID にしない。
 4. **変数の値はテスト宛先の受信メールに表示される。** 実顧客の属性値を使う場合は、どの会員の値かを示し、明示的な承認を得る。既定は合成値（`literal`）にする。
-5. **スケジュールは作らない。** 実行は `tdx wf run --dry-run` の結果を説明し、承認後に行う。`-p` は使わず、`config/params.yml` を編集して切り替える。
-6. **生成プロジェクトは公開リポジトリの外に出す。** 会員キー、PS ID、Campaign ID を含むため。`scripts/build_project.py` は、このパッケージ内の `--out` を拒否する。
+5. **送信は生成された Workflow の `tdx wf run` だけで行う。** tdx CLI にテスト送信機能はない。`tdx engage campaign launch` / `resume` など、送信を開始・再開する Engage CLI コマンドを、テスト送信や本番送信の手段として使わない。`tdx wf push` は無効状態のプロジェクトを登録するだけで、送信はしない。
+6. **スケジュールは作らない。** 実行は `tdx wf run --dry-run` の結果を説明し、承認後に行う。`-p` は使わず、`config/params.yml` を編集して切り替える。
+7. **生成プロジェクトは公開リポジトリの外に出す。** 会員キー、PS ID、Campaign ID を含むため。`scripts/build_project.py` は、このパッケージ内の `--out` を拒否する。
 
 ## 手順
 
@@ -75,7 +76,7 @@ python3 -I scripts/check_package.py      # パッケージ側を編集した場�
 ### 6. TD への反映（承認前は実行しない）
 
 1. `tdx wf --help` で対応コマンドを確認する。`validate` があればそれを使う。
-2. 無効のままプロジェクトを反映する（`tdx wf push`）。
+2. 無効のままプロジェクトを反映する（`tdx wf push`）。これは送信を行わない。
 3. `tdx wf run <workflow> --dry-run` を実行し、結果を説明する。
 
 ### 7. 承認後の実行

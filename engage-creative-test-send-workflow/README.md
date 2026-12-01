@@ -43,6 +43,7 @@ python3 -I scripts/check_package.py
 
 - `config/params.yml` は `enabled: false` と `approved: false` で出力されます。承認するまで、TD の読み取りも export も行われません。
 - スケジュールは作りません。
+- 送信は Workflow の `tdx wf run` だけで行います。tdx CLI にテスト送信機能はなく、`tdx engage campaign launch` / `resume` などの送信系コマンドは使いません。
 - 宛先は `test.allowlist` に限定されます。export の email 列は、設定した宛先から作られ、顧客のメールアドレスは使いません。
 - 件数ガードは、「宛先ごとに1行」「重複なし」「サンプル会員のキーが一意に一致」を確認してから export します。
 - export は `job_retry: 0` で、再試行による二重送信を防ぎます。
