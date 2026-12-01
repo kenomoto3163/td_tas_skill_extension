@@ -364,6 +364,25 @@ class DigConditionTests(unittest.TestCase):
             self.assertTrue(path.is_file(), path)
 
 
+class SendPathTests(unittest.TestCase):
+    """The Workflow is the only send path: one Engage export, and no other sending operator."""
+
+    SEND_OPERATORS = ("mail>", "http>", "http_call>", "call>", "td_result_export>", "td_table_export>")
+
+    def test_template_has_exactly_one_engage_export(self):
+        text = (PACKAGE / "project" / build_project.WORKFLOW_FILE).read_text(encoding="utf-8")
+        self.assertEqual(text.count("result_connection:"), 1)
+        self.assertEqual(text.count("treasure_engage_v1"), 1)
+        for operator in self.SEND_OPERATORS:
+            self.assertNotIn(operator, text, operator)
+
+    def test_docs_forbid_cli_sending_and_name_the_workflow_path(self):
+        for name in ("SKILL.md", "README.md"):
+            text = (PACKAGE / name).read_text(encoding="utf-8")
+            self.assertIn("tdx wf run", text, name)
+            self.assertIn("campaign launch", text, name)
+
+
 class PackageHygieneTests(unittest.TestCase):
     def test_clean_package_passes(self):
         self.assertEqual(check_package.check(PACKAGE), [])
