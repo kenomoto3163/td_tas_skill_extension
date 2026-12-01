@@ -1,0 +1,23 @@
+{
+  "_comment": "Template only. Replace every REPLACE_ value; build_project.py refuses to generate while any remains. Never put real customer keys, asset IDs or personal addresses in a copy that is shared publicly.",
+  "workflow_project": "engage-creative-test-send-example",
+  "source": {
+    "database": "REPLACE_PARENT_SEGMENT_DATABASE",
+    "table": "customers",
+    "key_column": "REPLACE_UNIQUE_KEY_COLUMN",
+    "key_value": "REPLACE_SAMPLE_CUSTOMER_KEY"
+  },
+  "variables": [
+    {"name": "first_name", "from": "column", "column": "first_name", "default": "お客様"},
+    {"name": "member_rank", "from": "expression", "sql": "REPLACE_STRING_BUILDER_SQL", "default": "member"},
+    {"name": "campaign_note", "from": "literal", "value": "テスト配信"}
+  ],
+  "test": {
+    "recipients": ["test-recipient@example.com"],
+    "allowlist": ["test-recipient@example.com"],
+    "max_messages": 10,
+    "connection": "REPLACE_TEST_CONNECTION",
+    "workspace_id": "REPLACE_TEST_WORKSPACE_ID",
+    "always_on_campaign_id": "REPLACE_TEST_ALWAYS_ON_CAMPAIGN_ID"
+  }
+}
