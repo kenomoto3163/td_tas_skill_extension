@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>Sample creative</title>
+</head>
+<body>
+  <p>{{profile.first_name}} 様</p>
+  {% if profile.member_rank == 'gold' %}
+  <p>ゴールド会員向けの特典をご用意しました。</p>
+  {% endif %}
+  <p>{{profile.campaign_note}}</p>
+  <a href="https://example.com/profile.html">詳細はこちら</a>
+</body>
+</html>

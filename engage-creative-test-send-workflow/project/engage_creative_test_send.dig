@@ -1,0 +1,56 @@
+# Engage Studio creative test send. Generated projects use this file unchanged.
+# No schedule. Nothing is read or exported unless config enabled and approved are both true.
+timezone: UTC
+
+_export:
+  config:
+    !include : config/params.yml
+
++check_boolean_flags:
+  if>: "${![config.enabled, config.approved].every(function(v) { return typeof v == 'boolean'; })}"
+  _do:
+    fail>: enabled and approved must be YAML booleans, never quoted strings.
+
++effective_configuration:
+  echo>: "engage_creative_test_send enabled=${config.enabled}; approved=${config.approved}; max_messages=${config.test.max_messages}; campaign_model=always_on"
+
++disabled:
+  if>: "${!config.enabled}"
+  _do:
+    echo>: "Disabled: no TD reads, no exports and no test sends."
+
++send_test:
+  if>: "${config.enabled}"
+  _do:
+    +check_delivery_guards:
+      if>: "${!config.approved || !config.test.connection || !config.test.workspace_id || !config.test.always_on_campaign_id || config.test.recipients.length < 1 || config.test.recipients.length > config.test.max_messages || !config.test.recipients.every(function(r) { return config.test.allowlist.indexOf(r) >= 0; })}"
+      _do:
+        fail>: Approval, test asset IDs, allowlisted recipients and max_messages must all pass before any export.
+
+    +payload_guard:
+      td>: queries/guard.sql
+      database: ${config.execution.database}
+      engine: presto
+      store_last_results: true
+
+    +check_payload:
+      if>: "${td.last_results.row_count != td.last_results.expected_rows || td.last_results.unique_email_count != td.last_results.expected_rows || td.last_results.sample_match_count != 1 || td.last_results.expected_rows > config.test.max_messages}"
+      _do:
+        fail>: The payload needs exactly one row per allowlisted recipient and exactly one matching sample row.
+
+    # Exports only the test recipients with the sample row's variable values.
+    # job_retry is 0: a retried export can send the same test email twice.
+    +export_test_payload:
+      td>: queries/payload.sql
+      database: ${config.execution.database}
+      engine: presto
+      job_retry: 0
+      result_connection: ${config.test.connection}
+      result_settings:
+        type: treasure_engage_v1
+        campaign_type: email
+        campaign_model: always_on
+        workspace_id: ${config.test.workspace_id}
+        always_on_campaign_id: ${config.test.always_on_campaign_id}
+        batch_size: 1
+        thread_count: 1
