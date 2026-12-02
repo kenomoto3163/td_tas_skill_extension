@@ -401,5 +401,77 @@ class CompareTests(unittest.TestCase):
             self.assertEqual(again.returncode, 2)
 
 
+image = load('check_image')
+JPEG_BYTES = b'\xff\xd8\xff\xe0' + b'0' * 20
+PNG_BYTES = b'\x89PNG\r\n\x1a\n' + b'0' * 20
+GIF_BYTES = b'GIF89a' + b'0' * 20
+
+
+class ImageTests(unittest.TestCase):
+    def write(self, folder, name, data):
+        path = Path(folder) / name
+        path.write_bytes(data)
+        return path
+
+    def test_supported_formats_detected_by_content(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, data, expected in [('a.jpg', JPEG_BYTES, 'a.jpg'), ('b.png', PNG_BYTES, 'b.png'), ('c.gif', GIF_BYTES, 'c.gif')]:
+                result = image.inspect(self.write(folder, name, data))
+                self.assertEqual(result['suggested_name'], expected)
+                self.assertEqual(result['warnings'], [])
+
+    def test_extension_mismatch_warns_and_uses_content_type(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = image.inspect(self.write(folder, 'photo.png', JPEG_BYTES))
+            self.assertEqual(result['format'], 'jpeg')
+            self.assertEqual(result['suggested_name'], 'photo.jpg')
+            self.assertTrue(any('does not match' in w for w in result['warnings']))
+
+    def test_unsupported_formats_refused(self):
+        samples = [b'RIFF\x00\x00\x00\x00WEBPVP8 ' + b'0' * 20, b'\x00\x00\x00\x18ftypheic' + b'0' * 20,
+                   b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>', b'not an image']
+        with tempfile.TemporaryDirectory() as folder:
+            for index, data in enumerate(samples):
+                with self.subTest(index=index), self.assertRaises(image.ImageError):
+                    image.inspect(self.write(folder, f'x{index}.bin', data))
+
+    def test_japanese_name_is_replaced_with_warning(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = image.inspect(self.write(folder, 'ヒーロー画像.png', PNG_BYTES))
+            self.assertEqual(result['suggested_name'], 'image.png')
+            self.assertTrue(any('Non-ASCII' in w for w in result['warnings']))
+
+    def test_empty_and_symlink_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            empty = self.write(folder, 'empty.png', b'')
+            with self.assertRaises(image.ImageError):
+                image.inspect(empty)
+            real = self.write(folder, 'real.png', PNG_BYTES)
+            link = Path(folder) / 'link.png'
+            link.symlink_to(real)
+            with self.assertRaises(image.ImageError):
+                image.inspect(link)
+
+    def test_copy_to_writes_clean_name_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = self.write(folder, 'hero.png', PNG_BYTES)
+            target_dir = Path(folder) / 'assets'
+            result = image.inspect(source, copy_to=target_dir)
+            copied = Path(result['copied_to'])
+            self.assertEqual(copied.read_bytes(), PNG_BYTES)
+            with self.assertRaises(image.ImageError):
+                image.inspect(source, copy_to=target_dir)
+
+    def test_cli_exit_codes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good = self.write(folder, 'ok.gif', GIF_BYTES)
+            bad = self.write(folder, 'bad.webp', b'RIFF\x00\x00\x00\x00WEBPVP8 ' + b'0' * 20)
+            script = str(ROOT / 'scripts' / 'check_image.py')
+            self.assertEqual(subprocess.run([sys.executable, '-I', script, str(good)], capture_output=True, text=True).returncode, 0)
+            result = subprocess.run([sys.executable, '-I', script, str(bad)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('JPEG, PNG and GIF only', result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

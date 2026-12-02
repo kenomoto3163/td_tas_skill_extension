@@ -12,7 +12,9 @@ Engage StudioのHTMLメールテンプレートを、白紙または既存メー
 | Always-Onメール | `.data.attributes.emailContent.htmlTemplate`から完成HTMLを抽出。キャンペーン自体は変更しない |
 | 利用者の登録承認 | `editor_type: grapesjs`の新規テンプレートとして登録し、再取得して照合 |
 
-**しないこと**: Beefree JSONの再構築、元Beefreeメールへの型変更上書き、キャンペーンの作成・更新、配信・テスト送信、Journey操作、削除、profile・siteの切り替え。
+| チャットに添付した画像 | 形式を検査し、利用者の承認後に1枚ずつDAMへアップロード（`tdx engage media upload`） |
+
+**しないこと**: Beefree JSONの再構築、元Beefreeメールへの型変更上書き、キャンペーンの作成・更新、配信・テスト送信、Journey操作、DAMの削除・移動・上書き（`replace`）、profile・siteの切り替え。
 
 ## 構成
 
@@ -27,9 +29,11 @@ td-engage-mail-creator/
     source-and-migration.md   # URL・取得・draft・改行・Beefree移行の観察事項
     template-and-qa.md        # YAML・変数・HTML・TXT・QA
     registration.md           # 同名確認・承認文面・push・照合
+    dam-images.md             # 添付画像のDAMアップロード（承認・禁止事項・記録）
   scripts/
     extract_email.py          # parse-url / extract / draft / compare（オフライン）
     check_email.py            # 静的QA（オフライン）
+    check_image.py            # 画像の形式・名前の検査とコピー（オフライン。アップロードはしない）
   templates/
     email.yaml  email.html  email.txt   # 構造の雛形（REPLACE_*を確定値に置換して使う）
   tests/
@@ -106,6 +110,6 @@ python3 -I "$SKILL_DIR/tests/test_tools.py"
 - [コンテンツ作成公式ドキュメント](https://docs.treasure.ai/products/marketing-cloud/engage-studio/channels/email/engage-content-creation#getting-started)
 - [tdx Engageコマンド](https://docs.treasure.ai/treasure-code/commands/engage#email-templates)
 
-オフラインの自動テストは47件成功。実アカウントでのデモ1件の登録と照合も1回実施した。詳細は[VALIDATION.md](VALIDATION.md)を参照。
+オフラインの自動テストは54件成功。実アカウントでのデモ1件の登録と照合も1回実施した。DAMへの画像アップロードは、ドキュメントに基づいて手順を追加したが、実アカウントでは未実施。詳細は[VALIDATION.md](VALIDATION.md)を参照。
 
 作成支援: Treasure Work
