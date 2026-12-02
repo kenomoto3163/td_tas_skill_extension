@@ -473,5 +473,145 @@ class ImageTests(unittest.TestCase):
             self.assertIn('JPEG, PNG and GIF only', result.stderr)
 
 
+new_case = load('new_case')
+setup_ws = load('setup_workspace')
+MARK_OLD = '<!-- BEGIN td-engage-mail-creator -->\nold rules\n<!-- END td-engage-mail-creator -->'
+
+
+class NewCaseTests(unittest.TestCase):
+    def test_creates_operator_project_and_subfolders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            result = new_case.create_case(ws, '田中太郎', 'Spring Seminar')
+            case = ws / '田中太郎' / 'Spring_Seminar'
+            self.assertEqual(Path(result['case_dir']), case)
+            for sub in ('source', 'draft', 'verification', 'assets'):
+                self.assertTrue((case / sub).is_dir(), sub)
+            self.assertEqual(list((case / 'draft').iterdir()), [])
+            self.assertIn('担当者: 田中太郎', (case / 'review.md').read_text(encoding='utf-8'))
+            self.assertFalse((ws / 'my').exists())
+
+    def test_second_run_keeps_existing_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder)
+            new_case.create_case(ws, 'Anna', 'Promo')
+            review = ws / 'Anna' / 'Promo' / 'review.md'
+            review.write_text('my notes', encoding='utf-8')
+            result = new_case.create_case(ws, 'Anna', 'Promo')
+            self.assertEqual(review.read_text(encoding='utf-8'), 'my notes')
+            self.assertTrue(any(p.endswith('review.md') for p in result['existing_kept']))
+
+    def test_reserved_my_refused_in_any_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for op, proj in [('my', 'P'), ('MY', 'P'), ('Anna', 'my')]:
+                with self.subTest(op=op, proj=proj), self.assertRaises(new_case.CaseError):
+                    new_case.create_case(Path(folder), op, proj)
+
+    def test_unsafe_names_refused(self):
+        bad = ['', '   ', '..', '../escape', 'a/b', 'a\\b', '.hidden', 'x' * 41, 'a\x00b']
+        with tempfile.TemporaryDirectory() as folder:
+            for name in bad:
+                with self.subTest(name=name), self.assertRaises(new_case.CaseError):
+                    new_case.create_case(Path(folder), name, 'P')
+                with self.subTest(project=name), self.assertRaises(new_case.CaseError):
+                    new_case.create_case(Path(folder), 'Anna', name)
+            self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), [])
+
+    def test_spaces_become_underscores_and_japanese_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = new_case.create_case(Path(folder), '田中 太郎', '４月 案件')
+            self.assertEqual(result['operator'], '田中_太郎')
+            self.assertEqual(result['project'], '4月_案件')
+
+    def test_symlinked_operator_folder_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ws = Path(folder) / 'ws'
+            outside = Path(folder) / 'outside'
+            ws.mkdir()
+            outside.mkdir()
+            (ws / 'Anna').symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(new_case.CaseError):
+                new_case.create_case(ws, 'Anna', 'Promo')
+            self.assertEqual(list(outside.iterdir()), [])
+
+    def test_missing_workspace_refused(self):
+        with self.assertRaises(new_case.CaseError):
+            new_case.create_case(Path('/nonexistent-workspace-for-test'), 'Anna', 'Promo')
+
+
+class SetupTests(unittest.TestCase):
+    def test_repo_manifest_is_complete(self):
+        check = setup_ws.check_files(ROOT)
+        self.assertEqual(check['missing'], [])
+        self.assertEqual(check['empty'], [])
+        self.assertTrue(check['skill_name_ok'])
+
+    def test_manifest_matches_deployable_files_exactly(self):
+        excluded = {'README.md', 'NOTICE.md', 'VALIDATION.md', '.gitignore', 'tests/scenarios.md'}
+        deployable = {p.relative_to(ROOT).as_posix() for p in ROOT.rglob('*')
+                      if p.is_file() and '__pycache__' not in p.parts and p.relative_to(ROOT).as_posix() not in excluded}
+        self.assertEqual(set(setup_ws.read_manifest(ROOT)), deployable)
+
+    def test_claude_md_created_when_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'CLAUDE.md'
+            status, kept = setup_ws.update_claude_md(target, MARK_OLD + '\n')
+            self.assertEqual((status, kept), ('created', None))
+            self.assertEqual(target.read_text(encoding='utf-8'), MARK_OLD + '\n')
+
+    def test_claude_md_appended_keeping_existing_text_with_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'CLAUDE.md'
+            original = '# Team rules\n\nKeep me.\n'
+            target.write_text(original, encoding='utf-8')
+            status, kept = setup_ws.update_claude_md(target, MARK_OLD)
+            self.assertEqual(status, 'appended')
+            text = target.read_text(encoding='utf-8')
+            self.assertTrue(text.startswith('# Team rules\n\nKeep me.'))
+            self.assertIn(MARK_OLD, text)
+            self.assertEqual(Path(kept).read_text(encoding='utf-8'), original)
+
+    def test_claude_md_updates_only_the_block_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'CLAUDE.md'
+            target.write_text('A keep\n\n' + MARK_OLD + '\n\nB keep\n', encoding='utf-8')
+            new_block = MARK_OLD.replace('old rules', 'new rules')
+            status, _ = setup_ws.update_claude_md(target, new_block)
+            self.assertEqual(status, 'updated')
+            text = target.read_text(encoding='utf-8')
+            self.assertIn('A keep', text)
+            self.assertIn('B keep', text)
+            self.assertIn('new rules', text)
+            self.assertNotIn('old rules', text)
+            self.assertEqual(setup_ws.update_claude_md(target, new_block)[0], 'unchanged')
+
+    def test_unbalanced_markers_refused_without_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'CLAUDE.md'
+            broken = '<!-- BEGIN td-engage-mail-creator -->\nno end marker\n'
+            target.write_text(broken, encoding='utf-8')
+            with self.assertRaises(setup_ws.SetupError):
+                setup_ws.update_claude_md(target, MARK_OLD)
+            self.assertEqual(target.read_text(encoding='utf-8'), broken)
+
+    def test_cli_check_only_leaves_claude_md_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = str(ROOT / 'scripts' / 'setup_workspace.py')
+            result = subprocess.run([sys.executable, '-I', script, '--workspace', folder, '--check-only'],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((Path(folder) / 'CLAUDE.md').exists())
+
+    def test_cli_installs_block_and_people_folders_untouched(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'Anna').mkdir()
+            script = str(ROOT / 'scripts' / 'setup_workspace.py')
+            result = subprocess.run([sys.executable, '-I', script, '--workspace', folder],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('BEGIN td-engage-mail-creator', (Path(folder) / 'CLAUDE.md').read_text(encoding='utf-8'))
+            self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ['Anna', 'CLAUDE.md'])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

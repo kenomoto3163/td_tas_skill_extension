@@ -1,0 +1,19 @@
+# Files to deploy into <workspace>/.claude/skills/td-engage-mail-creator/ (paths relative to this skill folder).
+# tests/test_tools.py checks that this list matches the deployable files exactly.
+SKILL.md
+SETUP.md
+setup/CLAUDE.block.md
+setup/manifest.txt
+references/source-and-migration.md
+references/template-and-qa.md
+references/registration.md
+references/dam-images.md
+scripts/extract_email.py
+scripts/check_email.py
+scripts/check_image.py
+scripts/new_case.py
+scripts/setup_workspace.py
+templates/email.yaml
+templates/email.html
+templates/email.txt
+tests/test_tools.py
