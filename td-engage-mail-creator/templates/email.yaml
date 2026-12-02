@@ -1,0 +1,9 @@
+type: template
+name: REPLACE_NEW_TEMPLATE_NAME
+workspace: REPLACE_WORKSPACE_NAME
+editor_type: grapesjs
+subject: REPLACE_SUBJECT
+preheader: REPLACE_PREHEADER
+html_file: email.html
+plaintext_file: email.txt
+variables: []

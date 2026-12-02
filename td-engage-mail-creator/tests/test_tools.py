@@ -1,0 +1,405 @@
+#!/usr/bin/env python3
+"""Synthetic-only unit and CLI tests; no network or customer data."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+extract = load("extract_email")
+check = load("check_email")
+HTML = '<html><head><meta charset="UTF-8"></head><body><p>こんにちは 🎉 {{profile.first_name}} &amp; お知らせ</p></body></html>'
+OPT = 'https://mail.example.test/optout'
+GOOD = '<html><head><meta charset="UTF-8"></head><body><p>お知らせ</p><a href="' + OPT + '">配信停止</a></body></html>'
+
+
+def template(html=HTML):
+    return {"data": {"id": "synthetic-id", "type": "email-template", "attributes": {"editorType": "beefree", "htmlTemplate": html}}}
+
+
+def campaign(html=HTML):
+    return {"data": {"type": "campaign", "attributes": {"emailContent": {"htmlTemplate": html}}}}
+
+
+class ExtractionTests(unittest.TestCase):
+    def test_template(self):
+        html, meta = extract.extract_html(template())
+        self.assertEqual(html, HTML)
+        self.assertEqual(meta["source_kind"], "template")
+        self.assertEqual(meta["source_editor_type"], "beefree")
+        self.assertEqual(len(meta["sha256"]), 64)
+
+    def test_campaign(self):
+        html, meta = extract.extract_html(campaign())
+        self.assertEqual(html, HTML)
+        self.assertEqual(meta["html_path"], ".data.attributes.emailContent.htmlTemplate")
+
+    def test_json_decodes_newlines_quotes_unicode_once(self):
+        html = HTML.replace('<body>', '<body>\n').replace('</p>', '</p>\n')
+        payload = json.loads(json.dumps(template(html), ensure_ascii=True))
+        self.assertEqual(extract.extract_html(payload)[0], html)
+
+    def test_crlf(self):
+        self.assertEqual(extract.extract_html(template('<p>あ</p>\r\n<p>い</p>\r'))[0], '<p>あ</p>\n<p>い</p>\n')
+
+    def test_auto_ambiguous(self):
+        payload = template()
+        payload['data']['attributes']['emailContent'] = {'htmlTemplate': HTML}
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(payload)
+        self.assertEqual(extract.extract_html(payload, 'campaign')[1]['source_kind'], 'campaign')
+
+    def test_wrong_kind_does_not_fallback(self):
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(template(), 'campaign')
+
+    def test_missing_empty_nonstring(self):
+        for value in [None, '', '  ', {}, 3]:
+            with self.subTest(value=value), self.assertRaises(extract.ExtractionError):
+                extract.extract_html(template(value), 'template')
+
+    def test_beefree_json_not_html(self):
+        payload = {'data': {'attributes': {'beefreeJson': {'page': {}}}}}
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(payload)
+
+    def test_wrong_envelope(self):
+        for payload in [[], {'data': []}, {'data': {}}, {'htmlTemplate': HTML}]:
+            with self.subTest(payload=payload), self.assertRaises(extract.ExtractionError):
+                extract.extract_html(payload)
+
+    def test_extra_encoding_explicit_only(self):
+        encoded = json.dumps(HTML, ensure_ascii=True)
+        # Default decoding refuses an extra layer instead of emitting broken quoted HTML.
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(template(encoded))
+        self.assertEqual(extract.extract_html(template(encoded), unwrap_html_json=True)[0], HTML)
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(template(), unwrap_html_json=True)
+
+    def test_escaped_entity_document_not_unescaped(self):
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(template('&lt;html&gt;&lt;body&gt;本文&lt;/body&gt;&lt;/html&gt;'))
+
+    def test_formatting_opt_in(self):
+        html = r'<html>\n<body>\r\n<p>本文</p>\n</body>\n</html>'
+        self.assertEqual(extract.extract_html(template(html))[0], html)
+        new, meta = extract.extract_html(template(html), formatting_newlines=True)
+        self.assertEqual(new, '<html>\n<body>\n<p>本文</p>\n</body>\n</html>')
+        self.assertEqual(meta['remaining_literal_newlines'], 0)
+        self.assertEqual(meta['formatting_text_nodes_normalized'], 4)
+
+    def test_dont_change_attributes_script_css_comments_pre_or_text(self):
+        html = r'''<html><style>.x::after{content:"\n"}</style><script>var s="\n";</script><body><p title=">\n<">文中\n文字</p><!-- \n --><pre>\n</pre><textarea>\n</textarea><a href="https://mail.example.test/\n">リンク</a></body></html>'''
+        self.assertEqual(extract.extract_html(template(html), formatting_newlines=True)[0], html)
+
+    def test_formatting_does_not_decode_tab_or_unicode_escapes(self):
+        html = r'<p>日\t\n</p>'
+        self.assertEqual(extract.extract_html(template(html), formatting_newlines=True)[0], html)
+
+    def test_nul_rejected(self):
+        with self.assertRaises(extract.ExtractionError):
+            extract.extract_html(template('<p>\x00</p>'))
+
+
+class UrlTests(unittest.TestCase):
+    def url(self, route='em'):
+        return 'https://console-next.us01.treasuredata.com/app/es/00000000-0000-0000-0000-000000000001/' + route + '/00000000-0000-0000-0000-000000000002'
+
+    def test_three_routes_and_stripped_query(self):
+        for route, hint in [('em', 'template'), ('aoc', 'always-on-campaign'), ('ooc', 'campaign')]:
+            parsed = extract.parse_console_url(self.url(route) + '?private=not-retained#fragment')
+            self.assertEqual(parsed['route_hint'], hint)
+            self.assertEqual(parsed['site'], 'us01')
+            self.assertNotIn('private', json.dumps(parsed))
+            self.assertIn('unresolved', parsed['resource_kind'])
+
+    def test_other_site(self):
+        self.assertEqual(extract.parse_console_url(self.url().replace('us01', 'jp01'))['site'], 'jp01')
+
+    def test_bad_url(self):
+        base = self.url()
+        for url in [base.replace('https:', 'http:'), base.replace('treasuredata.com', 'treasuredata.com.attacker.test'),
+                    base.replace('console-next.', 'user@console-next.'), base.replace('.com/', '.com:443/'),
+                    base.replace('/em/', '/other/'), base.replace('00000000-0000-0000-0000-000000000002', 'not-a-uuid')]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                extract.parse_console_url(url)
+
+
+class CheckTests(unittest.TestCase):
+    def check(self, html=GOOD, subject='お知らせ', text=None, variables=(), markers=(OPT,), preheader=None):
+        return check.check_email(html, subject, text if text is not None else 'お知らせ\n配信停止 ' + OPT,
+                                 variables, markers, preheader)
+
+    def test_good(self):
+        self.assertTrue(self.check()['ok'])
+        self.assertEqual(self.check()['warnings'], [])
+
+    def test_unsubscribe_required_in_both(self):
+        self.assertFalse(self.check(markers=())['ok'])
+        self.assertFalse(self.check(text='お知らせ')['ok'])
+        self.assertFalse(self.check(html='<p>お知らせ</p><!-- ' + OPT + ' -->')['ok'])
+
+    def test_unknown_profile(self):
+        html = GOOD.replace('お知らせ', '{{profile.first_name}}')
+        self.assertFalse(self.check(html=html)['ok'])
+        self.assertTrue(self.check(html=html, variables=['first_name'])['ok'])
+
+    def test_variable_in_control_subject_preheader_text(self):
+        result = self.check(html=GOOD + '{% if profile.tier %}OK{% endif %}', subject='{{profile.name}}',
+                            text='{{profile.text}} ' + OPT, preheader='{{profile.preview}}')
+        self.assertEqual(result['profile_variables'], ['name', 'preview', 'text', 'tier'])
+        self.assertFalse(result['ok'])
+
+    def test_sender_not_profile(self):
+        self.assertTrue(self.check(subject='{{sender.email}}')['ok'])
+
+    def test_active_html(self):
+        for injection in ['<script>alert(1)</script>', '<iframe src="https://mail.example.test"></iframe>',
+                          '<p onclick="x()">X</p>', '<a href="javascript:alert(1)">X</a>',
+                          '<img src="data:image/png;base64,AA==">', '<img src="/local.png">',
+                          '<img src="https://mail.example.test/a.png" srcset="a.png 1x">']:
+            with self.subTest(injection=injection):
+                self.assertFalse(self.check(html=GOOD + injection)['ok'])
+
+    def test_mailto_allowed_tel_not(self):
+        self.assertTrue(self.check(html=GOOD + '<a href="mailto:info@example.test">問合せ</a>')['ok'])
+        self.assertFalse(self.check(html=GOOD + '<a href="tel:0000">電話</a>')['ok'])
+
+    def test_empty_subject_text_preheader(self):
+        self.assertFalse(self.check(subject='')['ok'])
+        self.assertFalse(self.check(text='')['ok'])
+        self.assertFalse(self.check(preheader='あ' * 221)['ok'])
+        self.assertTrue(self.check(preheader='あ' * 220)['ok'])
+
+    def test_scaffold_blocked(self):
+        self.assertFalse(self.check(subject='REPLACE_SUBJECT')['ok'])
+        self.assertFalse(self.check(html=GOOD + '<a href="https://example.invalid">仮</a>')['ok'])
+
+    def test_urls_entities_compare_correctly(self):
+        link = 'https://mail.example.test/?a=1&amp;b=2'
+        result = self.check(html=GOOD + '<a href="' + link + '">CTA</a>',
+                            text='CTA https://mail.example.test/?a=1&b=2\n' + OPT)
+        self.assertTrue(result['ok'])
+        self.assertFalse(any('URL sets differ' in w for w in result['warnings']))
+
+    def test_outlook_and_literal_escapes_warn(self):
+        result = self.check(html=GOOD + r'<!--[if mso]>Outlook<![endif]-->\n')
+        self.assertTrue(any('Outlook' in w for w in result['warnings']))
+        self.assertTrue(any('Literal newline' in w for w in result['warnings']))
+
+
+class CliTests(unittest.TestCase):
+    def run_tool(self, name, *args):
+        return subprocess.run([sys.executable, '-I', str(ROOT / 'scripts' / name), *map(str, args)],
+                              capture_output=True, text=True, check=False)
+
+    def test_cli_extract_utf8_and_refuse_overwrite(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder) / 'response.json', Path(folder) / 'source.html'
+            source.write_text('﻿' + json.dumps(template(), ensure_ascii=True), encoding='utf-8')
+            result = self.run_tool('extract_email.py', 'extract', source, '--output', output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output.read_text(encoding='utf-8'), HTML)
+            result2 = self.run_tool('extract_email.py', 'extract', source, '--output', output)
+            self.assertEqual(result2.returncode, 2)
+            self.assertEqual(output.read_text(encoding='utf-8'), HTML)
+
+    def test_bad_json_no_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, output = Path(folder) / 'bad.json', Path(folder) / 'out.html'
+            source.write_text('{broken', encoding='utf-8')
+            result = self.run_tool('extract_email.py', 'extract', source, '--output', output)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(output.exists())
+            self.assertNotIn('Traceback', result.stderr)
+
+    def test_check_exit_codes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            html, subject, text = (Path(folder) / name for name in ['mail.html', 'subject.txt', 'mail.txt'])
+            html.write_text(GOOD, encoding='utf-8')
+            subject.write_text('お知らせ', encoding='utf-8')
+            text.write_text('お知らせ\n' + OPT, encoding='utf-8')
+            args = [html, '--subject-file', subject, '--plaintext', text, '--unsubscribe-marker', OPT]
+            self.assertEqual(self.run_tool('check_email.py', *args).returncode, 0)
+            subject.write_text('REPLACE_SUBJECT', encoding='utf-8')
+            result = self.run_tool('check_email.py', *args)
+            self.assertEqual(result.returncode, 2)
+            self.assertFalse(json.loads(result.stdout)['ok'])
+
+
+def beefree_resource(html=HTML, name='Source Mail'):
+    return {'data': {'id': '11111111-1111-1111-1111-111111111111', 'type': 'emailTemplates', 'attributes': {
+        'name': name, 'editorType': 'beefree', 'workspaceId': '22222222-2222-2222-2222-222222222222',
+        'subjectTemplate': '件名 ' , 'preheaderTemplate': None, 'htmlTemplate': html,
+        'plaintextTemplate': '本文 ' + OPT, 'beefreeJson': {'page': {}},
+        'templateVariables': [{'name': 'first_name', 'displayName': 'First name',
+                               'previewValue': 'First name', 'defaultValue': ''}]}}}
+
+
+class ListShapeTests(unittest.TestCase):
+    def write(self, folder, payload):
+        path = Path(folder) / 'response.json'
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        return path
+
+    def test_one_element_array_from_cli_is_accepted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write(folder, [beefree_resource()])
+            self.assertEqual(extract.load_resource(path)['data']['type'], 'emailTemplates')
+
+    def test_multi_element_array_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write(folder, [beefree_resource(), beefree_resource()])
+            with self.assertRaises(extract.ExtractionError):
+                extract.load_resource(path)
+
+    def test_cli_extract_accepts_array_shape(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = self.write(folder, [beefree_resource()])
+            out = Path(folder) / 'source.html'
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts' / 'extract_email.py'), 'extract',
+                                     str(source), '--kind', 'template', '--output', str(out)],
+                                    capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out.read_text(encoding='utf-8'), HTML)
+
+
+class DraftTests(unittest.TestCase):
+    def test_draft_is_grapesjs_and_keeps_content(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'draft'
+            report = extract.build_draft(beefree_resource(), out, 'Copy Mail', 'Team WS')
+            yaml_text = (out / 'email.yaml').read_text(encoding='utf-8')
+            self.assertIn('editor_type: grapesjs', yaml_text)
+            self.assertNotIn('beefree', yaml_text)
+            self.assertIn('name: "Copy Mail"', yaml_text)
+            self.assertIn('workspace: "Team WS"', yaml_text)
+            self.assertEqual((out / 'email.html').read_text(encoding='utf-8'), HTML)
+            self.assertEqual(report['html_sha256'], extract.sha256(HTML))
+            self.assertTrue((out / 'subject.txt').read_text(encoding='utf-8').startswith('件名 '))
+            self.assertFalse((out / 'preheader.txt').exists())
+
+    def test_draft_flags_non_liquid_preview_value_and_maps_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'draft'
+            report = extract.build_draft(beefree_resource(), out, 'Copy Mail', 'Team WS')
+            yaml_text = (out / 'email.yaml').read_text(encoding='utf-8')
+            self.assertIn('preview_value: "{{profile.first_name}}"', yaml_text)
+            self.assertNotIn('preview_value: "First name"', yaml_text)
+            self.assertTrue(any('not a Liquid profile tag' in w for w in report['warnings']))
+            self.assertTrue(any('whitespace' in w for w in report['warnings']))
+
+    def test_refuses_same_name_as_source(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(extract.ExtractionError):
+                extract.build_draft(beefree_resource(name='Source Mail'), Path(folder) / 'd', 'Source Mail', 'WS')
+
+    def test_refuses_campaign_resource(self):
+        with tempfile.TemporaryDirectory() as folder:
+            payload = beefree_resource()
+            payload['data']['type'] = 'campaign'
+            with self.assertRaises(extract.ExtractionError):
+                extract.build_draft(payload, Path(folder) / 'd', 'New', 'WS')
+
+    def test_never_overwrites_existing_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'draft'
+            out.mkdir()
+            (out / 'email.html').write_text('keep', encoding='utf-8')
+            with self.assertRaises(extract.ExtractionError):
+                extract.build_draft(beefree_resource(), out, 'New', 'WS')
+            self.assertEqual((out / 'email.html').read_text(encoding='utf-8'), 'keep')
+
+    def test_yaml_quotes_special_characters(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / 'draft'
+            extract.build_draft(beefree_resource(), out, 'He said "hi" 日本語', 'WS')
+            self.assertIn('name: "He said \\"hi\\" 日本語"', (out / 'email.yaml').read_text(encoding='utf-8'))
+
+    def test_cli_draft_requires_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'response.json'
+            source.write_text(json.dumps(beefree_resource()), encoding='utf-8')
+            result = subprocess.run([sys.executable, '-I', str(ROOT / 'scripts' / 'extract_email.py'), 'draft',
+                                     str(source), '--output-dir', str(Path(folder) / 'd'), '--name', 'New'],
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+
+
+def registered_from(source, html=None, **overrides):
+    payload = json.loads(json.dumps(source))
+    attrs = payload['data']['attributes']
+    attrs['editorType'] = 'grapesjs'
+    attrs['name'] = 'Copy Mail'
+    attrs['htmlTemplate'] = html if html is not None else attrs['htmlTemplate']
+    attrs.update(overrides)
+    return payload
+
+
+class CompareTests(unittest.TestCase):
+    def test_sanitization_is_informational_when_content_matches(self):
+        source = beefree_resource(GOOD)
+        sanitized = GOOD.replace('<!-- x -->', '').replace('<body>', '<body><div></div>')
+        registered = registered_from(source, html=sanitized)
+        ok, report, diff = extract.compare_payloads(source, registered, expect_name='Copy Mail')
+        self.assertTrue(ok, report)
+        self.assertIn('tag_count_changes', report['informational'])
+        self.assertTrue(diff.startswith('--- source.html'))
+
+    def test_changed_link_fails(self):
+        source = beefree_resource(GOOD)
+        changed = GOOD.replace(OPT, 'https://other.example.test/')
+        ok, report, _ = extract.compare_payloads(source, registered_from(source, html=changed), expect_name='Copy Mail')
+        self.assertFalse(ok)
+        self.assertFalse(report['must_pass']['links_exact'])
+
+    def test_wrong_editor_or_name_fails(self):
+        source = beefree_resource(GOOD)
+        registered = registered_from(source)
+        registered['data']['attributes']['editorType'] = 'beefree'
+        ok, report, _ = extract.compare_payloads(source, registered, expect_name='Other')
+        self.assertFalse(ok)
+        self.assertFalse(report['must_pass']['editor_is_grapesjs'])
+        self.assertFalse(report['must_pass']['name_matches'])
+
+    def test_original_unchanged_check(self):
+        source = beefree_resource(GOOD)
+        registered = registered_from(source)
+        changed_original = json.loads(json.dumps(source))
+        changed_original['data']['attributes']['subjectTemplate'] = 'changed'
+        ok, report, _ = extract.compare_payloads(source, registered, None, changed_original)
+        self.assertFalse(report['must_pass']['original_unchanged'])
+        self.assertFalse(ok)
+
+    def test_cli_compare_exit_codes_and_new_diff_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'source.json'
+            registered = Path(folder) / 'registered.json'
+            diff = Path(folder) / 'diff.txt'
+            payload = beefree_resource(GOOD)
+            source.write_text(json.dumps(payload), encoding='utf-8')
+            registered.write_text(json.dumps(registered_from(payload)), encoding='utf-8')
+            cmd = [sys.executable, '-I', str(ROOT / 'scripts' / 'extract_email.py'), 'compare',
+                   str(source), str(registered), '--expect-name', 'Copy Mail', '--html-diff', str(diff)]
+            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(diff.exists())
+            again = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            self.assertEqual(again.returncode, 2)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
