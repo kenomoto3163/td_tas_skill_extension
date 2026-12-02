@@ -20,11 +20,15 @@ Engage StudioのHTMLメールテンプレートを、白紙または既存メー
 
 ```text
 td-engage-mail-creator/
-  SKILL.md                    # 入口。境界・手順・出力
+  SKILL.md                    # 入口。起動時の確認・境界・手順・出力
+  SETUP.md                    # 共有作業フォルダへの初回セットアップ（AI向けの手順）
   README.md
   NOTICE.md                   # 出典と配布上の注意
   VALIDATION.md               # 検証記録（オフライン・1件の実行・残課題）
   .gitignore
+  setup/
+    manifest.txt              # 配置対象の一覧（テストで完全一致を確認）
+    CLAUDE.block.md           # 作業フォルダの CLAUDE.md に入れる管理ブロック
   references/
     source-and-migration.md   # URL・取得・draft・改行・Beefree移行の観察事項
     template-and-qa.md        # YAML・変数・HTML・TXT・QA
@@ -34,6 +38,8 @@ td-engage-mail-creator/
     extract_email.py          # parse-url / extract / draft / compare（オフライン）
     check_email.py            # 静的QA（オフライン）
     check_image.py            # 画像の形式・名前の検査とコピー（オフライン。アップロードはしない）
+    new_case.py               # 担当者・案件フォルダの作成（既存は残す。my は予約語）
+    setup_workspace.py        # 配置の検証と CLAUDE.md の管理ブロック更新（バックアップ付き）
   templates/
     email.yaml  email.html  email.txt   # 構造の雛形（REPLACE_*を確定値に置換して使う）
   tests/
@@ -43,9 +49,19 @@ td-engage-mail-creator/
 
 ## 使い始める
 
+### 共有の作業フォルダにセットアップする（推奨）
+
+このリポジトリのフォルダを読み込み、[SETUP.md](SETUP.md)の手順に従ってください。
+
+1. [setup/manifest.txt](setup/manifest.txt)のファイルを`WORKSPACE/.claude/skills/td-engage-mail-creator/`に配置する。
+2. `scripts/setup_workspace.py --workspace WORKSPACE`で配置を検証し、`CLAUDE.md`の管理ブロックを設定する。既存の内容は変えず、変更前にバックアップを残す。
+3. 担当者・案件フォルダは作らない。担当者がチャットを始めたときに、名前を聞いてから`scripts/new_case.py`で作る。
+
+保存先は`WORKSPACE/<担当者名>/<案件名>/`。`my/`は使わない。
+
 ### Treasure Work
 
-配布ZIPをSkillとして取り込むか、Skillフォルダ全体をローカルSkillディレクトリに配置してください。SKILL.mdだけでなく`references/`、`scripts/`、`templates/`も保持します。
+配布ZIPをSkillとして取り込むか、Skillフォルダ全体をローカルSkillディレクトリに配置してください。`references/`、`scripts/`、`templates/`、`setup/`も保持します。
 
 ### 他のSkill対応環境
 
@@ -68,7 +84,12 @@ Beefreeで作られたメールをHTMLエディタで編集できる別テンプ
 
 ## スクリプトの使い方
 
-各環境の実パスで`SKILL_DIR`、案件用の`CASE_DIR`を設定してください。Skillフォルダ内に、顧客のメール本文やAPIレスポンスを保存しないでください。
+`SKILL_DIR`はSkillのフォルダ、`CASE_DIR`は`new_case.py`が作る案件フォルダです。Skillフォルダ内に、顧客のメール本文やAPIレスポンスを保存しないでください。
+
+```bash
+python3 -I "$SKILL_DIR/scripts/new_case.py" --workspace "$WORKSPACE" --operator "担当者名" --project "案件名"
+python3 -I "$SKILL_DIR/scripts/setup_workspace.py" --workspace "$WORKSPACE"
+```
 
 ```bash
 # 1. 完全なAPIレスポンス（1件の配列でも可）から、新しい下書きを作る（同名は拒否）
@@ -110,6 +131,6 @@ python3 -I "$SKILL_DIR/tests/test_tools.py"
 - [コンテンツ作成公式ドキュメント](https://docs.treasure.ai/products/marketing-cloud/engage-studio/channels/email/engage-content-creation#getting-started)
 - [tdx Engageコマンド](https://docs.treasure.ai/treasure-code/commands/engage#email-templates)
 
-オフラインの自動テストは54件成功。実アカウントでのデモ1件の登録と照合も1回実施した。DAMへの画像アップロードは、ドキュメントに基づいて手順を追加したが、実アカウントでは未実施。詳細は[VALIDATION.md](VALIDATION.md)を参照。
+オフラインの自動テストは69件成功。共有フォルダへの配置リハーサル（manifestどおりの配置、検証、案件フォルダ作成、CLAUDE.mdの再実行）も確認済み。実アカウントでのデモ1件の登録と照合も1回実施した。DAMへの画像アップロードは、ドキュメントに基づいて手順を追加したが、実アカウントでは未実施。詳細は[VALIDATION.md](VALIDATION.md)を参照。
 
 作成支援: Treasure Work

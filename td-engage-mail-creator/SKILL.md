@@ -7,6 +7,21 @@ description: Use when the user wants to create, edit, migrate or register an Eng
 
 Engage Studioの**HTMLエディタ（GrapesJS）**用にメールを作成し、承認後にテンプレートとして登録する。新規作成、既存HTMLの編集、保存済みBeefreeメールを元にしたHTML型の新規テンプレート作成に対応する。顧客固有のID・リージョン・認証方式に依存させない。
 
+## 0. 起動時（最初に行うこと）
+
+1. **担当者名**を聞く。未入力なら必ず聞く。例:「担当者のお名前を教えてください」
+2. **案件名**を聞く。未定なら仮の名前を提案し、確認を取る。
+3. 作業フォルダ（`WORKSPACE`）に案件フォルダを作る。
+
+   ```bash
+   python3 -I "$SKILL_DIR/scripts/new_case.py" --workspace "$WORKSPACE" --operator "<担当者名>" --project "<案件名>"
+   ```
+
+   出力の`case_dir`を`CASE_DIR`にする。以後はそのフォルダだけに書く。
+4. 初回セットアップ（Skillが未配置、または`CLAUDE.md`にブロックがない）は[SETUP.md](SETUP.md)。
+
+`WORKSPACE`は`.claude/skills/`を含む共有の作業フォルダ（通常はカレントディレクトリ）。担当者名はこのチャットで聞いた値だけを使う。他の担当者の名前で書き込まない。
+
 ## 1. 最初に守る境界
 
 - 通常は**別名の新規テンプレート**を作る。URLの提示は取得・下書き作成の依頼であり、元テンプレートの上書きやキャンペーン変更の承認ではない。
@@ -21,7 +36,7 @@ Engage Studioの**HTMLエディタ（GrapesJS）**用にメールを作成し、
 
 ## 2. 参照と作業場所
 
-`SKILL_DIR`はこのSKILL.mdのあるフォルダ。スクリプトは`python3 -I`と絶対パスで呼ぶ。
+`SKILL_DIR`はこのSKILL.mdのあるフォルダ（作業フォルダでは`WORKSPACE/.claude/skills/td-engage-mail-creator/`）。スクリプトは`python3 -I`と絶対パスで呼ぶ。
 
 | 場面 | 読む資料 |
 |---|---|
@@ -30,7 +45,7 @@ Engage Studioの**HTMLエディタ（GrapesJS）**用にメールを作成し、
 | 承認・登録・登録後照合 | [承認と登録](references/registration.md) |
 | チャットに添付した画像をDAMへアップロード | [DAM画像](references/dam-images.md) |
 
-案件フォルダ`CASE_DIR`は`~/.treasure-work/work/local/default/engage-mail-<短い名前>-<日付>/`のように**新規作成**する。既存ファイルは上書きしない。下に`source/`（元データ・非配布）、`draft/`、`verification/`（登録後の取得・非配布）、`review.md`を置く。Skillフォルダにはランタイム出力を書かない。
+案件フォルダ`CASE_DIR`は`new_case.py`が作る`WORKSPACE/<担当者名>/<案件名>/`。下に`source/`（元データ・非配布）、`draft/`、`verification/`（登録後の取得・非配布）、`assets/`（画像のコピー）、`review.md`を置く。`my/`や作業フォルダ直下にはファイルを置かない。同じ案件で下書きを作り直すときは`draft-v2/`のような新しい空フォルダを使う（`draft`は空のフォルダにしか書かない）。`source/`で取得し直すときも既存ファイルは上書きせず、`response-2.json`のように別名にする。Skillフォルダにはランタイム出力を書かない。
 
 ## 3. 入力をそろえる
 

@@ -7,7 +7,8 @@
 
 | 項目 | 結果 |
 |---|---|
-| 自動テスト `python3 -I tests/test_tools.py` | 54件すべて成功（うち画像検査7件を追加） |
+| 自動テスト `python3 -I tests/test_tools.py` | 69件すべて成功（画像検査7件、案件フォルダ作成7件、配置・CLAUDE.md設定8件を含む） |
+| 配置リハーサル | 一時的な共有フォルダに manifest どおりに配置 → `setup_workspace.py` 検証 OK → テスト OK → `new_case.py` で担当者・案件フォルダ作成 → `setup_workspace.py` 再実行で CLAUDE.md が unchanged。確認後、一時フォルダは削除 |
 | テストの内容 | URL解析、HTML抽出（template/campaign、曖昧な候補、空・不正・NUL）、改行・エンティティ・JSON二重エスケープ、一覧形式（1件は受理、複数件は拒否）、draft（grapesjs化、同名拒否、campaign拒否、既存出力の保護、YAMLの引用、preview値の警告）、compare（必須項目と情報項目の分離、リンク変更、元の不変性、差分ファイルの新規作成と再実行拒否） |
 | YAMLのローカル検証 | `tdx engage template validate templates/email.yaml` 成功（構造検証用のテンプレート） |
 | 保存済み実データでの再実行 | 実際の取得結果（1件の配列）から`draft`と`compare`を実行。登録後の再取得データとの比較が全必須項目で一致。同名の拒否も確認 |
