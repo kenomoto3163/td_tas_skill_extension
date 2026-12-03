@@ -20,7 +20,7 @@ OUT="$(cd "${2:-.}" && pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN="$(cd "$HERE/.." && pwd)"
 
-for f in setup-tdx.sh tdx-guard.sh td-api.sh; do
+for f in setup-tdx.sh tdx-guard.sh td-api.sh tdx-runtime-package.json verify-tdx-runtime.mjs; do
   [ -f "$PLUGIN/$f" ] || { echo "$PLUGIN/$f が見つかりません"; exit 1; }
 done
 [ -f "$HERE/README.customer.txt" ] || { echo "$HERE/README.customer.txt が見つかりません"; exit 1; }
@@ -35,11 +35,13 @@ bash "$HERE/build-tdx-bundle.sh" "$VER" "$STAGE/build" || { echo "一式の作�
 
 echo "== キットを組み立てる"
 cp "$STAGE/build/tdx-bundle-$VER.tgz" "$STAGE/build/tdx-bundle-$VER.tgz.sha256" "$KIT/TreasureAI/"
-cp "$PLUGIN/setup-tdx.sh" "$PLUGIN/tdx-guard.sh" "$PLUGIN/td-api.sh" "$KIT/TreasureAI/"
+cp "$PLUGIN/setup-tdx.sh" "$PLUGIN/tdx-guard.sh" "$PLUGIN/td-api.sh" \
+  "$PLUGIN/tdx-runtime-package.json" "$PLUGIN/verify-tdx-runtime.mjs" "$KIT/TreasureAI/"
 : > "$KIT/TreasureAI/tdx_key.txt"
 cp "$STAGE/build/tdx-bundle-$VER.package-lock.json" "$KIT/review/package-lock.json"
 cp "$STAGE/build/tdx-bundle-$VER.audit.txt"         "$KIT/review/audit.txt"
 cp "$STAGE/build/tdx-bundle-$VER.signatures.txt"    "$KIT/review/signatures.txt"
+cp "$STAGE/build/tdx-bundle-$VER.compatibility.txt" "$KIT/review/compatibility.txt"
 [ -f "$STAGE/build/tdx-bundle-$VER.sbom.cdx.json" ] && cp "$STAGE/build/tdx-bundle-$VER.sbom.cdx.json" "$KIT/review/sbom.cdx.json"
 # Windows のメモ帳でも崩れないよう CRLF にする
 sed 's/$/\r/' "$HERE/README.customer.txt" > "$KIT/README.txt"
