@@ -12,6 +12,24 @@
 | 位置付け | 一般の計測・GTM 向け | Personalization Studio（Web コンテンツ最適化・In-Browser Messaging）で必要。Beta |
 | 識別子の取得 | `td.client.*` | `td.getUUID()` / `td.config.*` / `td.getWriteKey()`（`td.client` は無い） |
 
+## 1-1. RT 1.0（Profiles API）と RT 2.0（Public / サーバー側）の違い
+
+`fetchUserSegments` はRT 1.0のProfiles API。RT 2.0にはPublicブラウザ直接とサーバー間のPersonalization APIがある。Studio自動描画に必要なWeb SDKと、独自RT 2.0のHTTP連携は区別する（両方の公式ガイドに基づく）。
+
+| 項目 | RT 1.0（Profiles API） | RT 2.0（Personalization API） |
+|---|---|---|
+| 方式 | GET（lookup key） | POST（イベントを取り込み、同時に評価） |
+| エンドポイント | `cdp.in.treasuredata.com` など | ブラウザ: `{region}.p13n.in.treasuredata.com/public/{DB}/{table}`、サーバー: 同ホストの `/{DB}/{table}` |
+| 呼び出し元 | SDK（ブラウザ） | ブラウザ直接（Publicサービス）またはサーバー間 |
+| 応答 | セグメント・バッチ属性 | `offers`（RT属性・バッチ属性・セグメント） |
+| SLA | 保証なし | 100ms（公式ガイド） |
+| トークン | UIで作成 | ブラウザPublicとサーバーPrivate等を分離。PublicサービスはIP制限不可・種別変更不可。Write-Onlyキーはブラウザ配置可能。キーの権限種別とサービス/トークン種別を確認 |
+| 更新 | バッチ更新（Token WF＋PS WF） | WF 実行＋RT 同期 |
+
+- RT 2.0 の応答は `offers` 形式。本スキルの `td_segment_ids` の保存・配信（セグメントIDの配列）とは形式が違う。同じ配信の仕組みに流すなら、変換を設計する
+- `callProfileApi` をRT 2.0へ置き換える場合、ブラウザ直接は `../client-side/SKILL.md`、中継APIは `../server-side/SKILL.md`。各経路の1回だけの送信・タイムアウト設計を使い、旧GETと新POSTの応答を混ぜない
+- Publicの入力・stitching keyにメール・電話番号・ハッシュ化PIIを含めない。Sensitive属性が1つでもあるセクションは全体が `{}`。サーバー応答には認可次第で機密値があるため、そのままブラウザへ返さない
+
 ## 2. API 対応表
 
 | 機能 | td-js-sdk | td-web-sdk | 扱い・根拠 |
@@ -56,14 +74,15 @@ var td = new Treasure({
   writeKey: 'YOUR_WRITE_KEY',
   database: 'YOUR_DATABASE',
   host: 'YOUR_REGION_HOST',
-  startInSignedMode: true,
+  cdpHost: 'cdp-tokyo.in.treasuredata.com', // 移行元TokyoのPAPIリージョンを維持。他リージョンは対応値
+  startInSignedMode: false, // 既存CMPの同意確定経路からSigned化する
   useServerSideCookie: true,
   sscDomain: 'YOUR_DOMAIN',
   personalization: { endpoint: 'YOUR_P13N_ENDPOINT', token: 'YOUR_WP13N_TOKEN' }
 });
 ```
 
-- `cdpHost` は web の公式設定に無い。Profiles API は `fetchUserSegments` の内部で `cdpHost`（既定 `cdp.in.treasuredata.com`）を使う（bundle）。リージョンが Tokyo 以外なら、移行時に確認する
+- `fetchUserSegments` は `cdpHost`（未指定の既定はUS `cdp.in.treasuredata.com`）を使う（bundle）。PAPIを維持する移行では既存の適切な値を**保持**する。Tokyoを含むUS以外でUS既定に落とさない。SDKで設定対応が確認できなければ移行を止めて確認する
 - `sscServer` は web の公式設定に無い。SSC の構成を確認するまで省く
 
 ### 3-2. PV
@@ -101,14 +120,10 @@ td.ready(function () {
 });
 function fetchSscSuccessCallback(ssc) { td.set('$global', { td_ssc_id: ssc }); fireEvent(); }
 
-// web 版
-td.ready(function () {
-  td.setSignedMode();
-  td.fetchServerCookie(
-    function (sscId) { tdSscId = sscId; firePageviewOnce(); }, // td_ssc_id は以降のイベントに自動付与
-    function () { firePageviewOnce(); }
-  );
-});
+// web版: web-sdk/SKILL.mdのstartWebTrackingAfterConsentを定義し、
+// 既存CMPの「同意済み」分岐からだけ呼ぶ。未確定/拒否では呼ばない。
+// 同関数内でSigned化 → ready → SSC取得 → firePageviewOnceの順に進める。
+// startWebTrackingAfterConsent(true);
 ```
 
 ## 4. 移行で残すもの・変えるもの・削除するもの
@@ -122,7 +137,7 @@ td.ready(function () {
 
 **変える**
 - ローダー（URL と stub の配列）
-- 初期化（`cdpHost` / `sscServer` / `pvTable` を外す。`personalization` を足す）
+- 初期化（PAPIの `cdpHost` は保持し、`sscServer` はSSC構成に従って検証。`pvTable` はWeb用イベントtableへ変更し、`personalization` を足す）
 - PV（`trackPageview` → `trackEvent('events', page_view)`）
 - 識別子の取得（`td.client.*` → 公開 API）
 - SSC の ID 反映（手動 `td.set` → 自動付与）
@@ -130,7 +145,7 @@ td.ready(function () {
 **削除する**
 - `td.set('$global', { td_ssc_id: ssc })`（自動付与のため）
 - `td.set('$global','td_global_id','td_global_id')`（移行確認事項 #3 の結果に従う。残す場合は web 版の挙動を確認してから）
-- `td.ready` の中の `inSignedMode()` による分岐（web 版は `setSignedMode()` を SSC の前に呼ぶ）
+- 無条件の `setSignedMode()` / SSC開始は削除し、既存の同意分岐を維持してWeb用の開始関数へ統合する。同意チェック自体を削除しない
 - 旧 js 版の `fireEvent` / `papi_fireEvent` 等、生成元の分岐関数（`web-sdk/SKILL.md` の実行部分に統合）
 
 ## 5. 移行で変わらないもの（本スキルの既存ルール）
@@ -144,7 +159,7 @@ td.ready(function () {
 ## 6. 移行時の確認事項（ユーザー・CSM に確認してから実装する）
 
 1. **イベントの取り込み先（W4）**: `personalization` を設定すると、イベントは RT Personalization API に送られ、公式ドキュメントでは TD DB に書き込まれないと書かれている。既存の分析（DB のイベントテーブル）を維持するなら、デュアルパスの可否を CSM に確認する
-2. **同意と `startInSignedMode`（W6）**: 公式の既定は匿名モード（`startInSignedMode` は既定 false）。本スキルは既定で `true`。同意設計を移行時に見直す
+2. **同意と `startInSignedMode`（W6）**: Web/RT経路は `false` で初期化し、既存CMPの同意確定後に開始関数を呼ぶ。未確定・拒否・撤回でSigned化やSSC/広告連携が始まらないことを確認する。dataLayerは非PIIの許可フィールドだけ抽出し、既存イベントタグも棚卸しする
 3. **`td_global_id`**: js 版は `td.set('$global','td_global_id','td_global_id')` を使っていた。web の公式ドキュメントには記載がない。残す必要があるかを、既存分析の利用状況で決める
 4. **`td.getUUID()` の値**: `td_client_id` と同じ値かをブラウザで確認する。js 版の `_td` Cookie と比べる
 5. **SSC の構成**: `sscServer` が必要かを確認する（公式に記載なし）

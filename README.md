@@ -19,4 +19,4 @@ Treasure Data / Treasure AI Studio 向けの Claude スキル・プラグイン�
 | [td-sql-workflow-reference](./td-sql-workflow-reference) | TD SQL作成・Trino/Hive移行・メモリエラー・Digdagデバッグを統合し、意味互換QAとオフライン補助チェックを備えるSkill |
 | [td-tas-cjo-engage](./td-tas-cjo-engage) | Treasure AI StudioでCJOジャーニーの新規作成・改修（テストジャーニー必須）とEngage Studioの契約確認・セットアップ・メール（AOC / テンプレート / プレーンテキスト）を行うSkill |
 | [td-engage-studio-analytics-builder](./td-engage-studio-analytics-builder) | Engage Studio（メール / LINE）の配信結果を全体・メッセージ単位で集計するWFを構築し、TDブランドのHTMLダッシュボードと日次HTMLメールレポートを作るSkill |
-| [td-js-sdk-creator](./td-js-sdk-creator) | Personalization Studioの利用有無でtd-js-sdk／td-web-sdkを選び、GTMタグ・Cookie収集・クリック・ID Sync・PAPIのGTM／Meta／TikTok／DLPO／GAM連携とSDK移行を支援するSkill |
+| [td-js-sdk-creator](./td-js-sdk-creator) | Personalization Studio・独自RT 2.0・通常計測の用途を確認し、td-js-sdk／td-web-sdk／Publicブラウザ直接API／サーバー中継を選択。GTMタグ・ID Sync・PAPI連携・SDK移行を支援するSkill |
