@@ -1,6 +1,6 @@
 ---
 name: td-js-sdk-creator
-description: ユーザーに問いかけながら、GTMに貼り付け可能なTD JS SDKタグを作成する。Playwrightでサイトを探索し、Cookie・dataLayer・イベント発火を自動調査して提案する。Use when the user asks to "create TD JS SDK tag", "JS SDKタグを作成", "GTMタグを作りたい", "Treasure Data tracking tag", "TD tracking implementation", "pageview tracking", "TD JS SDK設定", "JS SDK実装", "クリック計測タグ", "TD計測タグ", "Webトラッキング設定", or mentions TD JS SDK, GTM tag creation, or web tracking implementation for Treasure Data. Also trigger when user mentions "td-js-sdk", "trackPageview", "trackEvent", "SSC設定", "ID連携", "ID Sync", "cookie sync", "オーディエンス連携", "Profiles API", "fetchUserSegments", "Personalization Studio", "In-Browser Messaging", "td-web-sdk", "Web SDK", or "js-sdkからの移行". Personalization Studio を使う案件は td-web-sdk 経路に分岐する（Step −1）。
+description: ユーザーに問いかけながら、GTMに貼り付け可能なTD JS SDKタグを作成する。Playwrightでサイトを探索し、Cookie・dataLayer・イベント発火を自動調査して提案する。Use when the user asks to "create TD JS SDK tag", "JS SDKタグを作成", "GTMタグを作りたい", "Treasure Data tracking tag", "TD tracking implementation", "pageview tracking", "TD JS SDK設定", "JS SDK実装", "クリック計測タグ", "TD計測タグ", "Webトラッキング設定", or mentions TD JS SDK, GTM tag creation, or web tracking implementation for Treasure Data. Also trigger when user mentions "td-js-sdk", "trackPageview", "trackEvent", "SSC設定", "ID連携", "ID Sync", "cookie sync", "オーディエンス連携", "Profiles API", "fetchUserSegments", "Personalization Studio", "In-Browser Messaging", "td-web-sdk", "Web SDK", or "js-sdkからの移行", "Real-Time Personalization 2.0", "RT 2.0", "Personalization API", "WP13n-Token", "サーバーサイド連携", "クライアントサイド連携", or "Public Personalization API". Step −1でPersonalization Studio自動描画用td-web-sdk、独自RT 2.0のPublicブラウザ直接連携・サーバー経由、通常計測用td-js-sdkを選ぶ。
 ---
 
 # TD JS SDK Tag Creator
@@ -16,10 +16,15 @@ description: ユーザーに問いかけながら、GTMに貼り付け可能なT
 どの作業でも、最初に AskUserQuestion で次を確認する（テキストで聞かない）。
 
 **Q0. Personalization Studio（Web コンテンツ最適化・In-Browser Messaging）を使いますか？**
-- **使う** → **td-web-sdk** で進める。`web-sdk/SKILL.md` を読み、その手順でタグを組む（以降の td-js-sdk 用の Step 0〜6 は使わない）。既存の td-js-sdk タグからの移行なら、`web-sdk/migration-from-js-sdk.md` も読む
-- **使わない** → **td-js-sdk** で進める（以下の Step 0 以降）
+- **使う** → Studioの配信・自動描画には **td-web-sdk**（`web-sdk/SKILL.md`）。移行なら `web-sdk/migration-from-js-sdk.md` も読む。APIの独自利用・併用があればQ0bも確認する
+- **使わない** → **Q0a. Studioを使わず、RT 2.0 APIで独自パーソナライズを行いますか？** を確認する。いいえならtd-js-sdk（以下のStep 0以降）。はいならQ0bへ進む
 
-回答がないまま進めない。Personalization Studio は td-js-sdk では動作しないため、td-js-sdk で作ったタグを Personalization Studio の目的に使わない。td-js-sdk と td-web-sdk は同じサイトに併用しない（PV が二重送信になる）。
+**Q0b. RT 2.0の実装方式はどれですか？**
+- **ブラウザ直接（Public API）**: `client-side/SKILL.md`。PublicトークンとWrite-Only（書き込み専用）キーで `/public/{DB}/{table}` を呼び、非PIIの `offers` を独自の画面ロジックで利用する。Web SDKによるStudio自動描画とは別
+- **サーバー経由**: `server-side/SKILL.md`。Privateトークン・サーバー専用キーは自社バックエンドに保管する
+- **併用**: 選んだ経路を両方読み、イベント取り込みと描画の担当を分ける。同じ論理イベントをSDK・直接fetch・サーバーから重複送信しない
+
+回答がないまま進めない。API経路ではtd-js-sdk専用のStep 0〜6を無条件に適用しない。独自RT 2.0はnative fetchでも利用でき、Studioを使わないからRT 2.0も使わないとは限らない。Studio自動描画にはtd-web-sdkが必要。td-js-sdkとtd-web-sdkの二重ロードは避け、API併用時も同じイベント・描画を重複させない。
 
 ## サブフォルダ構成
 
@@ -35,6 +40,8 @@ td-js-sdk-creator/
 ├── endpoints/SKILL.md         ← リージョン別エンドポイント・SDK Loader
 ├── id-sync/SKILL.md           ← ID連携（ID Sync Vendors）テンプレート
 ├── audience-sync/SKILL.md     ← Profiles APIオーディエンス連携テンプレート
+├── client-side/SKILL.md       ← RT 2.0 Public API（ブラウザ直接・独自画面制御）
+├── server-side/SKILL.md       ← RT 2.0 Personalization API（サーバー中継・ブラウザ呼び出し）
 └── web-sdk/                   ← td-web-sdk 経路（Personalization Studio）
     ├── SKILL.md               ← web版タグのテンプレート・確認事項（W1〜W8）
     └── migration-from-js-sdk.md ← td-js-sdk からの移行 差分・対応表
@@ -250,7 +257,9 @@ SDK Loader → Init Parameters（`endpoints/SKILL.md`）→ Session Management �
 
 ## 重要なルール
 
-- **Step −1 で SDK を決めてから作業する**。Personalization Studio を使う案件は td-web-sdk（`web-sdk/SKILL.md`）、使わない案件は td-js-sdk（以下）。両方を同じサイトに入れない
+- **サーバー専用キー・Privateトークンはブラウザへ出さない**。Public直接連携はPublicトークンとWrite-Only（書き込み専用）キーに限定する。Write-Onlyキーはブラウザ配置可能な仕様として扱い、公開可否を再質問しない。管理・読取キーは不可（`client-side/SKILL.md` / `server-side/SKILL.md`）
+- **Step −1で用途と経路を決めてから作業する**。Studio自動描画はtd-web-sdk、独自RT 2.0はPublic直接かサーバー経由、通常計測はtd-js-sdk。後続のJS専用ルールを他経路へ無条件適用しない
+- **Public RT 2.0には生PII・ハッシュ化PIIを送らない**。通常の広告計測用に取得した値や `$global` / dataLayer をそのまま流用しない。機密属性によるセクション単位の `{}` を伏せ字解除で回避しない
 - **trackPageview** をデフォルト送信メソッドとして使用（td-js-sdk 経路）。ただしPVタグ内の実行箇所は1箇所だけにする
 - 通常のPV送信は **`td.trackPageview(pvTable);`** とし、空の成功・失敗コールバックを付けない
 - `trackPageview(table, success, error)` の第2・第3引数はコールバックであり、追加送信ではない。コールバックから `trackPageview` / `trackEvent` / `addRecord` を呼ばない

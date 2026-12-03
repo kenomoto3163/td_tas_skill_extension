@@ -1,6 +1,6 @@
 # td-web-sdk（Personalization Studio 用）リファレンス
 
-Personalization Studio（Web コンテンツ最適化・In-Browser Messaging）で使う SDK。**td-js-sdk では Personalization Studio は動かない。** `SKILL.md` の Step −1 で「使う」を選んだ場合のみ、このファイルで作る。
+Personalization Studio（Web コンテンツ最適化・In-Browser Messaging）の配信・自動描画で使う SDK。**td-js-sdk はStudio自動描画の代替ではない。** Step −1でStudioを使うと決めた場合に読む。独自UIでRT 2.0 Public APIを直接使う場合は `../client-side/SKILL.md`、サーバー経由は `../server-side/SKILL.md` を選ぶ。
 
 ## 0. 前提
 
@@ -14,11 +14,11 @@ Personalization Studio（Web コンテンツ最適化・In-Browser Messaging）�
 ## 1. 確認事項（AskUserQuestion・web 経路）
 
 W1. **用途**: Web コンテンツ最適化 / In-Browser Messaging（Pop-up・Inline）/ 両方
-W2. **RT Personalization の接続情報**: `endpoint` と `WP13n-Token`（Audience Studio の Personalization 設定。エンドポイントはリージョン依存のため CSM に確認）
+W2. **RT Personalization の接続情報**: `endpoint` と `WP13n-Token`（Audience Studio の Personalization 設定。エンドポイントはリージョン依存のため CSM に確認）。ブラウザ用はPublicサービスと配下のトークン、サーバー用（`server-side/SKILL.md`）は別のPrivateサービスと配下のトークンに分ける。サービス型は作成後変更不可。同一サービスでPublic/Privateを混在させず、適合する既存サービスは再利用する
 W3. **新規か移行か**: 移行なら既存タグを貼ってもらい、`migration-from-js-sdk.md` の対応表で確認する
 W4. **イベントの取り込み先**: `personalization` を設定すると、`trackEvent` / `trackPageview` は RT Personalization API に送られ、公式ドキュメントでは TD データベースに書き込まれないと書かれている。DB にも残す必要があるか（必要なら CSM に「デュアルパス」を相談）
 W5. **SSC 基盤**: 自社サーバーに SSC エンドポイントがあるか。無ければ `SSC_ENABLED = false`（`td_client_id` にフォールバック）
-W6. **同意**: 既定は `startInSignedMode: true`（本スキルの既存ルール）。同意前に識別子を送らない必要があるなら、`startInSignedMode` を外し、同意後に `td.setSignedMode()` を呼ぶ
+W6. **同意**: Web/RT経路は `startInSignedMode: false` で初期化し、既存CMP等の同意確定後だけ `startWebTrackingAfterConsent(true)` を呼ぶ。未確定・拒否では呼ばず、SSC/計測/広告収集も開始しない。JS経路のSigned固定ルールを適用しない。同意撤回時のSDK停止・キャッシュ削除・PAPI遅延応答/広告連携の抑止は、既存の同意設計へ統合する
 W7. **PV の送り先**: `events`（推奨。RT Entry Criteria の入力）。既存の分析用に `pageviews` も残すか
 W8. **Profiles API の連携先**: GTM / Meta / TikTok / DLPO / GAM から必要なものだけ選ぶ。TikTok は Pixel ベースコード・同意・イベント名（既定 `event_tracking`）・`td_segment_id` の受信設定を確認する。各連携先の実装は `../audience-sync/SKILL.md` を読み、§7 の差し替えを適用する
 
@@ -43,12 +43,13 @@ var td = new Treasure({
   writeKey: 'YOUR_WRITE_KEY',                   // 書き込み専用APIキー
   database: 'YOUR_DATABASE',
   host: 'YOUR_REGION_HOST',                     // US us01 / Tokyo ap01 / AP02 ap02 / EU01 eu01 の *.records.in.treasuredata.com
-  startInSignedMode: true,                      // 既存ルール。W6 の回答に従う
+  cdpHost: 'YOUR_REGION_CDP_HOST',              // PAPIを残す場合のみ。既存の正しいリージョン設定を維持
+  startInSignedMode: false,                     // 同意確定後にSigned化（W6）
   useServerSideCookie: true,                    // SSC 基盤がある場合のみ（W5）
   sscDomain: 'YOUR_DOMAIN',                     // ルートドメイン（SSC 使用時のみ）
   personalization: {
     endpoint: 'YOUR_P13N_ENDPOINT',             // リージョン依存。CSM に確認（W2）
-    token: 'YOUR_WP13N_TOKEN'                   // Audience Studio の WP13n-Token（W2）
+    token: 'YOUR_WP13N_TOKEN'                   // ブラウザに出る Public トークン（サーバー用の Private トークンは渡さない）（W2）
   }
 });
 
@@ -89,7 +90,7 @@ function getTdIdForHandoff() {
 // ---- PV（Personalization 用）。1ページ1回 ----
 var tdPvStartedKey = '__td_web_pv_started__' + PV_EVENT_TABLE;
 var firePageviewOnce = function () {
-  if (window[tdPvStartedKey]) return;
+  if (!tdWebTrackingConsent || window[tdPvStartedKey]) return;
   window[tdPvStartedKey] = true;
   td.trackEvent(PV_EVENT_TABLE, { event_name: 'page_view' }); // RT Entry Criteria の入力（公式）
   safeRun(startClickTracking);
@@ -111,22 +112,36 @@ var TD_COLLECT_VENDORS = [
   'google_ads', 'google_ga', 'google_mp', 'meta', 'instagram', 'yahoojp_ads', 'line',
   'x', 'pinterest', 'snapchat', 'tiktok', 'marketo', 'tealium'
 ];
-td.collectTags({ vendors: TD_COLLECT_VENDORS }); // td.ready の前
-
-td.ready(function () {
-  if (SSC_ENABLED) {
-    td.setSignedMode(); // fetchServerCookie の前に必要（公式）
-    td.fetchServerCookie(
-      function (sscId) { tdSscId = sscId; firePageviewOnce(); },
-      function () { firePageviewOnce(); } // SSC 失敗でも PV は1回送る
-    );
-  } else {
-    firePageviewOnce();
-  }
-});
+var tdWebTrackingConsent = false;
+function startWebTrackingAfterConsent(hasConsent) {
+  if (hasConsent !== true) return;
+  tdWebTrackingConsent = true;
+  if (window.__td_web_tracking_started__) return;
+  window.__td_web_tracking_started__ = true;
+  td.setSignedMode(); // 同意確定後だけ呼ぶ。SSC取得より前
+  td.collectTags({ vendors: TD_COLLECT_VENDORS }); // 同意後、td.readyより前
+  td.ready(function () {
+    if (!tdWebTrackingConsent) return;
+    if (SSC_ENABLED) {
+      td.fetchServerCookie(
+        function (sscId) {
+          if (!tdWebTrackingConsent) return;
+          tdSscId = sscId;
+          firePageviewOnce();
+        },
+        function () { firePageviewOnce(); } // SSC失敗でも同意済みならPVを1回
+      );
+    } else {
+      firePageviewOnce();
+    }
+  });
+}
+// ここで自動実行しない。既存CMPの同意確定経路から1回だけ
+// startWebTrackingAfterConsent(true); を呼ぶ。未確定/拒否では呼ばない。
 ```
 
-- `collectTagsSetup()` は、js 版の `collect-tags` の `td.collectTags({ vendors: TD_COLLECT_VENDORS });` を置く（bundle で同じシグネチャを確認）
+- 同意が既に確定している場合も、既存の同意状態を確認するコードから `startWebTrackingAfterConsent(true)` を呼ぶ。同意を推定して `true` を直書きし自動実行しない。遅延する `ready` / SSCの待機中に撤回された場合は `tdWebTrackingConsent = false` とし、SDKを匿名化/停止する
+- PAPIを使う場合は `cdpHost` をUS `cdp.in.treasuredata.com` / Tokyo `cdp-tokyo.in.treasuredata.com` / EU01 `cdp-eu01.in.treasuredata.com` / AP02 `cdp-ap02.in.treasuredata.com` に合わせる（bundleで参照を確認）。既存値を無条件に削除しない
 - `td.set('$global', 'td_global_id', 'td_global_id')` は web 版では書かない（移行確認事項。`migration-from-js-sdk.md` 参照）
 
 ## 7. 既存 js 版のコードを流用するときの差し替え
@@ -240,7 +255,34 @@ SDK 初期化後に、キューを吐き出す（公式パターン）。キュ�
 
 ### 8-4. GTM 連携
 
-GA4 の dataLayer を、そのまま TD に転送する Custom HTML タグ（All Pages）を作る。公式の例では `view_item` / `add_to_cart` / `view_cart` / `purchase` / `add_to_wishlist` / `login` / `sign_up` を対象にし、`event` を `event_name` に移して `window.td.trackEvent('events', props)` を呼ぶ。
+dataLayer全体の転送・`Object.assign({}, event)`・`user_properties` のコピーは行わない。公式例の生転送を使わず、下の許可リストで、値の意味も非PIIと確認した項目だけを抽出する。イベント名が `login` でもID/メール等は自動転送しない。既存タグ更新時も全フィールドを棚卸しする。
+
+```javascript
+function toWebRtEvent(entry) {
+  var eventNames = ['view_item', 'add_to_cart', 'view_cart', 'purchase', 'add_to_wishlist', 'login', 'sign_up'];
+  if (!entry || eventNames.indexOf(entry.event) === -1) return null;
+  var scalarFields = ['item_id', 'item_name', 'item_category', 'item_brand', 'price', 'quantity', 'revenue', 'item_count', 'cart_total', 'method'];
+  var props = { event_name: entry.event };
+  scalarFields.forEach(function (key) {
+    var value = entry[key];
+    if (typeof value === 'string' || (typeof value === 'number' && isFinite(value))) props[key] = value;
+  });
+  if (Array.isArray(entry.items)) {
+    var itemFields = ['item_id', 'item_name', 'item_category', 'item_brand', 'price', 'quantity'];
+    props.items = JSON.stringify(entry.items.slice(0, 100).map(function (item) {
+      var clean = {};
+      itemFields.forEach(function (key) {
+        var value = item && item[key];
+        if (typeof value === 'string' || (typeof value === 'number' && isFinite(value))) clean[key] = value;
+      });
+      return clean;
+    }));
+  }
+  return props;
+}
+```
+
+変換関数は純粋な抽出処理で送信しない。既存GTMイベントトリガーの1箇所で、同意後にのみ `toWebRtEvent(entry)` の結果を `td.trackEvent('events', props)` へ渡す。dataLayerフックとイベント別タグの両方を設置しない。許可リストはPII検出器ではないため、商品名・method等の値にもPIIがないことを確認し、不要項目は削る。GA4の `ecommerce` ネストは確認済みのフィールドを明示して変換し、オブジェクト全体をコピーしない。
 
 ### 8-5. 自動付与される項目（bundle と公式で確認）
 
@@ -260,9 +302,14 @@ GA4 の dataLayer を、そのまま TD に転送する Custom HTML タグ（All
 
 `SKILL.md` Step 4 の未置換一覧に加えて、次を確認する。
 
-- 未置換: `YOUR_WRITE_KEY` / `YOUR_DATABASE` / `YOUR_REGION_HOST` / `YOUR_DOMAIN` / `YOUR_P13N_ENDPOINT` / `YOUR_WP13N_TOKEN` / `CLICK_TABLE_NAME`
+- 未置換: `YOUR_WRITE_KEY` / `YOUR_DATABASE` / `YOUR_REGION_HOST` / `YOUR_REGION_CDP_HOST` / `YOUR_DOMAIN` / `YOUR_P13N_ENDPOINT` / `YOUR_WP13N_TOKEN` / `CLICK_TABLE_NAME`
+- Webの同意/リージョン/許可リストは `node scripts/test-web-sdk.cjs` でオフライン確認する。実CMPと撤回後の停止も実サイトで確認する
 - `td.client` を使っていない（`getTdClientId()` / `td.config.host` / `td.getWriteKey()` を使う）
 - `personalization` の設定と W4 の回答が一致している
 - PV は `td.trackEvent(PV_EVENT_TABLE, ...)` の1箇所だけ。`trackPageview` を並べていない
 - 同意の設定は W6 の回答どおり（`startInSignedMode` と `setSignedMode()` の関係）
 - 同じサイトに td-js-sdk の loader が無い
+- 同じイベントを Web SDK の `trackEvent` と、サーバーからの P13N 呼び出しで重複して送っていない（`server-side/SKILL.md` §7）
+- ブラウザにはPrivateトークン・管理/読取キー・サーバー専用キーを置かない。Web SDKの `writeKey` はWrite-Onlyキーのみ（ブラウザ配置可能な仕様として確認済み。公開可否の再質問は不要）。P13N URL自体は秘密ではない。Public直接APIの `/public/` と、サーバー用パスを混同しない
+- Public RT 2.0へ送るイベントは非PIIのみ。通常広告計測のハッシュ化PII・dataLayer全体を送らない（`../client-side/SKILL.md`）
+- `PERSONALIZE_API_URL_PLACEHOLDER` を本番の API URL に置換した（サーバー経由の場合）
