@@ -152,6 +152,15 @@
       "skills": [
         "./td-engage-studio-analytics-builder"
       ]
+    },
+    {
+      "name": "td-js-sdk-creator",
+      "description": "Create, update, and migrate Treasure Data tracking tags for GTM and websites. Ask first whether Personalization Studio is used, then select td-web-sdk or td-js-sdk. Covers Cookie/dataLayer discovery, collectTags, trackClicks, session management, ID Sync, Profiles API audience delivery to GTM/Meta/TikTok/DLPO/GAM, sessionStorage reuse, duplicate-send prevention, and JS-to-Web SDK migration. Triggers on TD JS SDK, td-web-sdk, Personalization Studio, GTMタグ, ID Sync, PAPI, and Web SDK移行.",
+      "source": "./",
+      "strict": false,
+      "skills": [
+        "./td-js-sdk-creator"
+      ]
     }
   ]
 }
