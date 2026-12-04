@@ -29,6 +29,7 @@
 #       最終的な権限境界は API キーのユーザーに割り当てた Treasure Data のポリシー。
 
 set -uo pipefail
+umask 077
 
 GUARD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 WORKDIR="${TD_WORKDIR:-$GUARD_DIR}"
@@ -59,11 +60,15 @@ rank() { case "$1" in write) echo 2 ;; read) echo 1 ;; *) echo 0 ;; esac; }
 
 # ---------- 引数の整理 ----------
 # 値を取るグローバルオプションの値を位置引数と取り違えないように除く
-POS=(); HAS_RESULT=0; DRY_RUN=0; HELP=0; SQL_FILE=""
+POS=(); HAS_RESULT=0; DRY_RUN=0; HELP=0; SQL_FILE=""; END_OPTIONS=0
 i=0
 while [ $i -lt ${#ARGS[@]} ]; do
   a="${ARGS[$i]}"
+  if [ "$END_OPTIONS" = 1 ]; then
+    POS+=("$a"); i=$((i+1)); continue
+  fi
   case "$a" in
+    --) END_OPTIONS=1 ;;
     -h|--help) HELP=1 ;;
     -C|--directory|-p|--profile|--site|--format|--output|--limit|--timeout|--session|--parent-segment|--llm-project|\
     -d|--database|--in|--catalog|--job-type|--revision|--reason|--resume-from|--params)
@@ -96,13 +101,15 @@ verb_level() {
   echo read             # 動詞なし（tdx journeys / tdx engage campaigns など）は一覧表示
 }
 
-# SQL が参照系か（コメントを除き、先頭キーワードと危険語で判定）
+# SQL が参照系か。引用文字列とコメントを正しく字句解析できないので、
+# コメントは削除せず保守的に判定する（文字列内の -- 以降にある書き込みを隠さない）。
 sql_level() {
   local s="$1"
   [ -n "$s" ] || { echo write; return; }
-  s="$(printf '%s' "$s" | sed -e 's/--.*$//' | tr '\n' ' ' | sed -E 's#/\*([^*]|\*+[^*/])*\*+/# #g' | tr '[:lower:]' '[:upper:]')"
+  s="$(printf '%s' "$s" | tr '\n' ' ' | tr '[:lower:]' '[:upper:]' | sed -E 's/;[[:space:]]*$//')"
   if printf '%s' "$s" | grep -Eq '^[[:space:](]*(SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES)[[:space:]]' \
-     && ! printf '%s' "$s" | grep -Eqw 'INSERT|DELETE|DROP|CREATE|ALTER|UPDATE|MERGE|TRUNCATE|GRANT|REVOKE|CALL|OVERWRITE'; then
+     && ! printf '%s' "$s" | grep -q ';' \
+     && ! printf '%s' "$s" | grep -Eqw 'INSERT|DELETE|DROP|CREATE|ALTER|UPDATE|MERGE|TRUNCATE|GRANT|REVOKE|CALL|OVERWRITE|LOAD|EXPORT|IMPORT|EXECUTE'; then
     echo read
   else
     echo write
@@ -180,7 +187,10 @@ log_cmd() {
   printf '%s' "${out:1}" | sed -E 's#[0-9]+/[0-9a-fA-F]{40}#***#g' | cut -c1-500
 }
 if [ $CHECK_ONLY = 0 ] && ! { [ "$CAT" = always ] && [ "$DECISION" = allow ]; }; then
-  { printf '%s\t%s\t%s/%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$DECISION" "$CAT" "${LVL:--}" "$(log_cmd)"; } >> "$AUDIT" 2>/dev/null
+  if ! printf '%s\t%s\t%s/%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$DECISION" "$CAT" "${LVL:--}" "$(log_cmd)" >> "$AUDIT" 2>/dev/null; then
+    echo "tdx-guard: 監査ログを書き込めないため実行しません" >&2
+    exit 126
+  fi
 fi
 
 if [ $CHECK_ONLY = 1 ]; then
@@ -194,17 +204,20 @@ if [ "$DECISION" = deny ]; then
 fi
 
 # ---------- 実行環境（API キーを送る前に毎回確かめる） ----------
-# 2026-10 の Node.js セキュリティリリース（Brotli / TLS ホスト名検証 / eMudhra の CA 更新）以降の版だけで動かす
-NODE_MIN_PATCHED="22.23.4 24.22.1 26.12.1"
+# 2026-11-11 のセキュリティ修正版。未確認のメジャー・プレリリースは許可しない。
+NODE_MIN_PATCHED="22.23.5 24.22.3 26.13.1"
 node_patched() {
-  local v major m newest=0
-  v="$(node -v 2>/dev/null | tr -d v)"; major="${v%%.*}"
-  case "$major" in ''|*[!0-9]*) return 1 ;; esac
+  local v major minor patch m m_major m_minor m_patch
+  v="$(node -v 2>/dev/null)" || return 1
+  [[ "$v" =~ ^v([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+  major=$((10#${BASH_REMATCH[1]})); minor=$((10#${BASH_REMATCH[2]})); patch=$((10#${BASH_REMATCH[3]}))
   for m in $NODE_MIN_PATCHED; do
-    newest="${m%%.*}"
-    [ "$newest" = "$major" ] && { [ "$(printf '%s\n%s\n' "$v" "$m" | sort -V | head -1)" = "$m" ]; return $?; }
+    IFS=. read -r m_major m_minor m_patch <<< "$m"
+    if [ "$major" -eq "$m_major" ]; then
+      (( minor > m_minor || (minor == m_minor && patch >= m_patch) )); return $?
+    fi
   done
-  [ "$major" -gt "$newest" ]
+  return 1
 }
 env_deny() {
   echo "tdx-guard: 実行しませんでした — $1" >&2
@@ -212,6 +225,6 @@ env_deny() {
   exit 126
 }
 [ "${NODE_TLS_REJECT_UNAUTHORIZED:-}" = 0 ] && env_deny "NODE_TLS_REJECT_UNAUTHORIZED=0 で TLS 検証が無効になっています"
-node_patched || env_deny "Node.js $(node -v 2>/dev/null || echo なし) は脆弱性修正前かサポート終了の版です（22.23.4 / 24.22.1 / 26.12.1 以上が必要。setup-tdx.sh plan で確認）"
+node_patched || env_deny "Node.js $(node -v 2>/dev/null || echo なし) は脆弱性修正前かサポート終了の版です（対応する安定版 22.23.5 / 24.22.3 / 26.13.1 以上が必要。setup-tdx.sh plan で確認）"
 
 real_tdx ${ARGS[@]+"${ARGS[@]}"}

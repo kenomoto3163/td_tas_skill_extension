@@ -31,10 +31,11 @@
 #   NPM_REGISTRY       プラン B のミラー URL
 #   NPM_MIN_AGE_DAYS   公開から N 日未満の依存パッケージを選ばない（既定 7。0 で無効。プラン A/B）
 #
-# セキュリティ上の前提（2026-11 更新）:
-#   - Node.js は 2026-10 のセキュリティリリース以降の版だけを使う（NODE_MIN_PATCHED）。
-#     Brotli 復号の境界外書き込み（CVE-2026-111497）、TLS ホスト名検証の不備（CVE-2026-105483 / 106069 / 106072）、
-#     eMudhra の中間 CA 侵害に対する CA 証明書の更新を含む
+# セキュリティ上の前提（2026-12-03 更新）:
+#   - Node.js は 2026-11-11 のセキュリティリリース以降の対応 LTS 系列だけを使う（NODE_MIN_PATCHED）。
+#     TLS セッション再利用による証明書検証回避（CVE-2026-123877）、プロキシ認証情報の
+#     エラーへの露出（CVE-2026-123871）などの修正を含む。未評価の新系列・プレリリースは拒否する
+#   - npm の署名検証と high 以上の脆弱性監査を通過しない導入は公開しない（監査不能時も中止）
 #   - NODE_TLS_REJECT_UNAUTHORIZED=0 など TLS 検証を無効にする設定があれば導入・実行しない
 #   - Treasure Data への接続で、証明書チェーンに emSign / eMudhra が含まれていれば中止する（なりすましの疑い）
 
@@ -82,9 +83,9 @@ _sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else s
 _http()   { curl -q -s -o /dev/null -w '%{http_code}' --max-time 15 "$1" 2>/dev/null; }
 _latest_bundle() { ls -1 "$TD_WORKDIR"/tdx-bundle-*.tgz 2>/dev/null | sort -V | tail -1; }
 
-# 系列ごとの「2026-10 セキュリティリリース」以降の版。表に無い系列は、これより古ければ EOL として拒否する
-NODE_MIN_PATCHED="22.23.4 24.22.1 26.12.1"
-NODE_REQ_TEXT="Node.js 22.23.4 / 24.22.1 / 26.12.1 以上（2026-10 のセキュリティ修正版）"
+# 2026-11-11 セキュリティリリース。表に無い系列は未評価として拒否する
+NODE_MIN_PATCHED="22.23.5 24.22.3 26.13.1"
+NODE_REQ_TEXT="Node.js 22.23.5 / 24.22.3 / 26.13.1 以上（対応する LTS 系列内、2026-11-11 のセキュリティ修正版）"
 
 _ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$2" ]; }
 
@@ -92,23 +93,22 @@ _ver_ge() { [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$2" ]; }
 _node_ok() {
   NODE_WHY=""
   command -v node >/dev/null 2>&1 || { NODE_WHY="Node.js が無い"; return 1; }
-  local v major m newest=""
-  v="$(node -v 2>/dev/null | tr -d v)"; major="${v%%.*}"
-  case "$major" in ''|*[!0-9]*) NODE_WHY="Node.js の版を判定できない（${v:-不明}）"; return 1 ;; esac
+  local v major m
+  v="$(node -v 2>/dev/null)"; v="${v#v}"; major="${v%%.*}"
+  if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    NODE_WHY="Node.js の安定版を判定できない（${v:-不明}。プレリリースは不可）"; return 1
+  fi
   # zsh から source されても動くよう、単語分割に頼らず1行ずつ読む
   while read -r m; do
     [ -n "$m" ] || continue
-    newest="${m%%.*}"
     if [ "${m%%.*}" = "$major" ]; then
       _ver_ge "$v" "$m" && return 0
-      NODE_WHY="Node.js v$v は脆弱性修正前（v$m 以上が必要。CVE-2026-111497 ほか）"; return 1
+      NODE_WHY="Node.js v$v は脆弱性修正前（v$m 以上が必要。CVE-2026-123877 ほか）"; return 1
     fi
   done <<EOF
 $(printf '%s\n' "$NODE_MIN_PATCHED" | tr ' ' '\n')
 EOF
-  [ "$major" -gt "$newest" ] && return 0
-  if _ver_ge "$v" 22.12.0; then NODE_WHY="Node.js v$v はサポート終了（EOL）の系列でセキュリティ修正が出ない"
-  else NODE_WHY="Node.js v$v は古い"; fi
+  NODE_WHY="Node.js v$v は未対応の系列（EOL または未評価）。対応 LTS 系列を使う"
   return 1
 }
 
@@ -241,6 +241,9 @@ _rollback() {
   if [ -d "$TD_WORKDIR/runtime.old" ]; then
     rm -rf "$TD_WORKDIR/runtime"; mv "$TD_WORKDIR/runtime.old" "$TD_WORKDIR/runtime"
     _say "以前の runtime/ に戻しました"
+  else
+    # 初回導入の失敗でも、監査未通過の実体や node_modules/.bin を残さない
+    rm -rf "$TD_WORKDIR/runtime"
   fi
   return 1
 }
@@ -260,10 +263,24 @@ cmd_install() {
   local mode; mode="$(printf '%s' "${1:-}" | tr '[:lower:]' '[:upper:]')"
   case "$mode" in A|B|C|D) ;; *) _say "usage: setup-tdx.sh install <A|B|C|D>（まず plan で確認）"; return 1 ;; esac
 
+  [[ "$TDX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || { _ng "TDX_VERSION は完全固定の安定版を指定してください（例: 2026.10.10）"; return 1; }
+  case "${NPM_REGISTRY:-}" in
+    '') ;;
+    https://*) case "$NPM_REGISTRY" in *'@'*|*'?'*|*'#'*|*[[:space:]]*) _ng "ミラー URL に認証情報・クエリ・空白は指定できません（認証は .npmrc を使う）"; return 1 ;; esac ;;
+    *) _ng "NPM_REGISTRY は HTTPS が必要です"; return 1 ;;
+  esac
   _tls_env_ok || return 1
   _report_cert_chain "$H_API" >/dev/null || { _ng "Treasure Data の証明書チェーンに emSign / eMudhra が含まれるため導入しません"; return 1; }
   if [ "$mode" != D ]; then
     _node_ok || { _ng "${NODE_WHY}。${NODE_REQ_TEXT} が必要です"; return 1; }
+    [ -f "$TD_WORKDIR/tdx-runtime-package.json" ] && [ -f "$TD_WORKDIR/verify-tdx-runtime.mjs" ] \
+      || { _ng "tdx-runtime-package.json と verify-tdx-runtime.mjs を同梱版から配置してください"; return 1; }
+    if { [ "$mode" = A ] || [ "$mode" = B ]; } && [ "$NPM_MIN_AGE_DAYS" -gt 0 ]; then
+      local age_support; age_support="$(npm config get min-release-age-exclude 2>/dev/null)" \
+        || { _ng "npm の公開待機例外への対応を確認できません"; return 1; }
+      [ "$age_support" != undefined ] || { _ng "min-release-age-exclude 対応の npm に更新してください"; return 1; }
+    fi
     if [ -d "$TD_WORKDIR/runtime" ]; then
       _say "既存の runtime/ を runtime.old/ に退避します"
       rm -rf "$TD_WORKDIR/runtime.old"; mv "$TD_WORKDIR/runtime" "$TD_WORKDIR/runtime.old"
@@ -278,12 +295,22 @@ cmd_install() {
         reg=(--registry "$NPM_REGISTRY")
       fi
       local cool; cool="$(_npm_cooldown_args)"
-      [ -n "$cool" ] && reg+=("$cool")
+      [ -n "$cool" ] && reg+=("$cool" --min-release-age-exclude=tar --min-release-age-exclude=cross-spawn)
       _say "tdx $TDX_VERSION を導入しています（$([ "$mode" = B ] && echo "$NPM_REGISTRY" || echo registry.npmjs.org)、60秒ほど）"
-      [ -n "$cool" ] && _say "公開から ${NPM_MIN_AGE_DAYS} 日未満の依存パッケージは使いません（${cool#--before=} より前の版で解決）"
-      npm i -g --prefix "$TD_WORKDIR/runtime" ${reg[@]+"${reg[@]}"} --ignore-scripts --omit=optional \
+      [ -n "$cool" ] && _say "依存の公開待機 ${NPM_MIN_AGE_DAYS} 日を適用（修正版に完全固定した tar / cross-spawn のみ緊急例外）"
+      # 同梱マニフェストの overrides をインストール前に適用する
+      mkdir -p "$TD_WORKDIR/runtime" || { _rollback "runtime/ を作成できません"; return 1; }
+      cp "$TD_WORKDIR/tdx-runtime-package.json" "$TD_WORKDIR/runtime/package.json" \
+        || { _rollback "ランタイムの依存固定設定を配置できません"; return 1; }
+      npm install --prefix "$TD_WORKDIR/runtime" ${reg[@]+"${reg[@]}"} --save-exact --ignore-scripts --omit=optional \
         --no-fund --no-audit "@treasuredata/tdx@$TDX_VERSION" >/dev/null 2>&1 \
-        || { _rollback "導入に失敗しました（tdx $TDX_VERSION が公開から ${NPM_MIN_AGE_DAYS} 日未満なら、古い版を TDX_VERSION で指定する）"; return 1; }
+        || { _rollback "導入に失敗しました（公開後 ${NPM_MIN_AGE_DAYS} 日以上の完全固定版を確認してください）"; return 1; }
+      npm audit signatures --prefix "$TD_WORKDIR/runtime" ${reg[@]+"${reg[@]}"} --omit=optional \
+        > "$TD_WORKDIR/runtime/signature-check.txt" 2>&1 \
+        || { _rollback "レジストリ署名を検証できません。ミラーの署名対応と通信を確認してください（検証は省略しません）"; return 1; }
+      npm audit --prefix "$TD_WORKDIR/runtime" ${reg[@]+"${reg[@]}"} --omit=dev --omit=optional --audit-level=high \
+        > "$TD_WORKDIR/runtime/audit-report.txt" 2>&1 \
+        || { _rollback "high 以上の脆弱性があるか監査不能のため導入を中止しました。修正版を確認してください"; return 1; }
       ;;
     C)
       local b; b="$(_latest_bundle)"
@@ -301,10 +328,13 @@ cmd_install() {
       ;;
   esac
   if [ "$mode" != D ]; then
+    node "$TD_WORKDIR/verify-tdx-runtime.mjs" "$TD_WORKDIR/runtime" "$TDX_VERSION" \
+      > "$TD_WORKDIR/runtime/compatibility-check.txt" 2>&1 \
+      || { _rollback "修正版依存の固定・互換性検証に失敗しました（旧 bundle は作り直してください）"; return 1; }
     _install_guard || { _rollback "ガードの組み込みに失敗しました"; return 1; }
   fi
+  _write_conf "$mode" || { [ "$mode" = D ] || _rollback "導入設定を保存できません"; return 1; }
   rm -rf "$TD_WORKDIR/runtime.old"
-  _write_conf "$mode"
   _ok "プラン $mode で導入し、tdx_setup.conf に記録しました"
   [ -f "$TD_WORKDIR/tdx_policy.conf" ] || _say "操作範囲が未設定です。tdx は status 以外すべて拒否されます: bash setup-tdx.sh policy set <プリセット>"
   _say "続けて検証: bash setup-tdx.sh verify"
@@ -313,16 +343,16 @@ cmd_install() {
 # runtime/bin/tdx を tdx-guard.sh 経由に差し替える
 _install_guard() {
   [ -f "$TD_WORKDIR/tdx-guard.sh" ] || { _ng "tdx-guard.sh を作業フォルダに置いてください"; return 1; }
-  chmod +x "$TD_WORKDIR/tdx-guard.sh"
-  mkdir -p "$TD_WORKDIR/runtime/bin"
-  rm -f "$TD_WORKDIR/runtime/bin/tdx"
-  cat > "$TD_WORKDIR/runtime/bin/tdx" <<'SHIM'
+  chmod +x "$TD_WORKDIR/tdx-guard.sh" || return 1
+  mkdir -p "$TD_WORKDIR/runtime/bin" || return 1
+  rm -f "$TD_WORKDIR/runtime/bin/tdx" || return 1
+  cat > "$TD_WORKDIR/runtime/bin/tdx" <<'SHIM' || return 1
 #!/usr/bin/env bash
 # tdx-guard 経由で tdx を実行する（setup-tdx.sh install が生成）
 D="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TD_WORKDIR="$D" exec bash "$D/tdx-guard.sh" "$@"
 SHIM
-  chmod +x "$TD_WORKDIR/runtime/bin/tdx"
+  chmod +x "$TD_WORKDIR/runtime/bin/tdx" || return 1
   _ok "tdx を操作範囲ガード（tdx-guard.sh）経由にしました"
 }
 
@@ -450,6 +480,9 @@ cmd_verify() {
     else _ng "到達できない: $h"; fail=1; fi
   done
   _tls_env_ok || fail=1
+  if [ "$mode" != D ] && ! _node_ok; then _ng "${NODE_WHY}（${NODE_REQ_TEXT} が必要）"; fail=1; fi
+  # 環境検証に失敗したら、認証情報を読み込んで実 API に送る検証へ進まない
+  if [ "$fail" != 0 ]; then _say "VERIFY=FAIL"; return 1; fi
 
   # 2. 本体と版
   _load_key
@@ -525,13 +558,13 @@ cmd_verify() {
 }
 
 _tdapi_check() {  # プラン D: td-api.sh の判定（未対応カテゴリは空）
-  local cmd
+  local cmd=()
   case "$1/$2" in
-    data/read) cmd="query db 'select 1'" ;; data/write) cmd="query db 'insert into t select 1'" ;;
-    workflow/read) cmd="wf-projects" ;; cdp/read) cmd="parent-segments" ;;
+    data/read) cmd=(query db 'select 1') ;; data/write) cmd=(query db 'insert into t select 1') ;;
+    workflow/read) cmd=(wf-projects) ;; cdp/read) cmd=(parent-segments) ;;
     *) return 0 ;;
   esac
-  TD_ALLOW_WRITE=1 TD_WORKDIR="$TD_WORKDIR" eval "\"$TD_WORKDIR/td-api.sh\" --check $cmd" 2>/dev/null | cut -f1
+  TD_ALLOW_WRITE=1 TD_WORKDIR="$TD_WORKDIR" "$TD_WORKDIR/td-api.sh" --check "${cmd[@]}" 2>/dev/null | cut -f1
 }
 
 # ---------- main ----------

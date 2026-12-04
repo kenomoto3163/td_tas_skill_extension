@@ -31,6 +31,8 @@ TreasureAI/
 ├── setup-tdx.sh         診断・導入・操作範囲・検証（プラグイン同梱のものを置く）
 ├── tdx-guard.sh         操作範囲のガード（同上）
 ├── td-api.sh            プラン D 用（同上）
+├── tdx-runtime-package.json  修正版依存の完全固定
+├── verify-tdx-runtime.mjs    固定版・ローカル互換性検証
 ├── tdx-bundle-*.tgz     プラン C 用の一式と .sha256
 └── runtime/             tdx の導入先。runtime/bin/tdx はガード経由
 ```
@@ -88,7 +90,7 @@ chmod 600 "$HOME/mnt/<接続フォルダ>/TreasureAI/tdx_key.txt"
 
 ## Step 3: 環境を診断して導入プランを決める
 
-このスキルのディレクトリにある `setup-tdx.sh`・`tdx-guard.sh`・`td-api.sh` を `<WORKDIR>` に置く（クラウド側で outputs にコピーし、`device_commit_files` で書き込む）。**中身は改変しない。**
+このスキルのディレクトリにある `setup-tdx.sh`・`tdx-guard.sh`・`td-api.sh`・`tdx-runtime-package.json`・`verify-tdx-runtime.mjs` の5ファイルを `<WORKDIR>` に置く（クラウド側で outputs にコピーし、`device_commit_files` で書き込む）。**中身は改変しない。** 後ろの2ファイルは A / B / C の修正版依存への強制移行・互換性検証に必要。
 
 ```bash
 cd "<WORKDIR>" && chmod +x setup-tdx.sh tdx-guard.sh td-api.sh
@@ -109,7 +111,7 @@ TD_WORKDIR="<WORKDIR>" NPM_REGISTRY="<URL>" bash setup-tdx.sh plan
 | 利用不可の理由 | お客様側で必要な設定 |
 |---|---|
 | Treasure Data に到達できない | ネットワーク許可に `*.treasuredata.com` / `*.treasuredata.co.jp` |
-| Node.js が無い・古い・脆弱性修正前・EOL | セッション環境に Node.js 22.23.4 / 24.22.1 / 26.12.1 以上（2026-10 のセキュリティ修正版）。用意できなければプラン D |
+| Node.js が無い・古い・脆弱性修正前・EOL | セッション環境に Node.js 22.23.5 / 24.22.3 / 26.13.1 以上（対応する LTS 系列内、2026-11-11 のセキュリティ修正版）。未評価の新系列・プレリリースも不可。用意できなければプラン D |
 | TLS 検証が無効（`NODE_TLS_REJECT_UNAUTHORIZED=0`） | その設定を外す。外せない環境では tdx を使わない |
 | 証明書チェーンに emSign / eMudhra | なりすましの疑い。**どのプランも進めない。** ネットワーク管理者に確認してもらう |
 | registry.npmjs.org（A） | ネットワーク許可に `registry.npmjs.org` |
@@ -165,7 +167,10 @@ TD_WORKDIR="<WORKDIR>" [NPM_REGISTRY="<URL>"] bash setup-tdx.sh install <A|B|C|D
 
 - プラン A〜C では、`runtime/bin/tdx` がガード（`tdx-guard.sh`）経由に差し替わる
 - 失敗した場合、既存の `runtime/` は自動で元に戻る
-- C は SHA-256 が一致しない一式を展開しない
+- C は SHA-256 が一致しない一式を展開しない。既存の一式の依存はこのパッチだけでは直らないため、更新したビルダーの監査を通して作り直す
+- A / B の導入と C の一式作成では署名検証と high 以上の脆弱性監査を必須にする。監査不能・重大な指摘がある場合も停止し、検証を無効化しない。`SKIP_SIGNATURE_CHECK=1` も使わない
+- 2026-12-04 に承認した強制移行として、同梱マニフェストの overrides で `tar@8.1.2` / `cross-spawn@7.1.0` を完全固定する。公開待機はこの2パッケージ名だけ例外とし、ほかの依存は7日を保つ。例外指定対応の npm が必要。マニフェストや検証スクリプトを省略しない
+- A / B / C 導入と C の一式作成で `verify-tdx-runtime.mjs` が固定版とローカル互換性を確認する。旧 bundle・検証失敗なら停止する。[移行記録](references/security-migration-2026-12-04.md) を参照し、macOS のテストを Windows / Linux 実機検証済みと言い換えない
 
 ## Step 6: 検証する
 
@@ -208,6 +213,7 @@ TD_ALLOW_WRITE=1 tdx --site "$TDX_SITE" wf push ./project
 ```
 
 - 了承を得る前に、可能なら `--dry-run`（ガードは了承なしで通す）で影響を見せる。例: `wf push --dry-run`
+- **`wf run` / `workflow run` と `journey resume` は必ず先に `--dry-run` を行う。** 対象、オーディエンス、受信者数、外部送信先を説明し、明示的な承認を待ってから本実行する。確認できない規模は推測しない。`-y` / `--yes` で確認を省略しない
 - `TD_ALLOW_WRITE=1` や `-y` を自分の判断で付けない
 
 ### ガードに止められたら

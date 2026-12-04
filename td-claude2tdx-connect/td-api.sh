@@ -17,7 +17,7 @@
 #   ./td-api.sh wf-projects                  ワークフローのプロジェクト一覧
 #   ./td-api.sh wf-workflows <project_id>    プロジェクト内のワークフロー一覧
 #   ./td-api.sh wf-attempts [件数]           直近の実行履歴
-#   ./td-api.sh get <api|cdp|workflow> <path>  任意の GET（参照専用の逃げ道）
+#   ./td-api.sh get <api|cdp|workflow> <path>  既知の参照ルートだけの GET
 #
 # 認証: <作業フォルダ>/tdx_key.txt（1行目 API キー / 2行目 リージョン）
 #   作業フォルダは TD_WORKDIR > スクリプトと同階層 > $HOME/mnt 配下 の順で探す。
@@ -36,6 +36,7 @@
 #   - --check <コマンド...> で判定だけ表示する（実行しない）
 
 set -uo pipefail
+umask 077
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -61,6 +62,10 @@ if [ -z "${TDX_API_KEY:-}" ]; then
   fi
 fi
 [ -n "${TDX_API_KEY:-}" ] || die "API キーが空です"
+# curl の設定構文にキーを埋め込むため、引用符・改行・エスケープを含む値は拒否する。
+[[ "$TDX_API_KEY" =~ ^[0-9]+/[0-9a-fA-F]{40}$ ]] || die "API キーの形式が不正です"
+# curl には専用 FD で渡す。他の子プロセスの環境には不要。
+export -n TDX_API_KEY
 TDX_SITE="$(printf '%s' "${TDX_SITE:-us01}" | tr '[:upper:]' '[:lower:]')"
 
 case "$TDX_SITE" in
@@ -72,8 +77,10 @@ case "$TDX_SITE" in
 esac
 
 HAS_PY=0; command -v python3 >/dev/null 2>&1 && HAS_PY=1
-TMPD="$(mktemp -d)"; trap 'rm -rf "$TMPD"' EXIT
-chmod 700 "$TMPD"
+TMPD="$(mktemp -d)" || die "一時ディレクトリを作成できません"
+[ -n "$TMPD" ] && [ -d "$TMPD" ] || die "一時ディレクトリを作成できません"
+trap 'rm -rf "$TMPD"' EXIT
+chmod 700 "$TMPD" || die "一時ディレクトリを保護できません"
 
 # ---------- HTTP ----------
 # http <METHOD> <host> <path> [curl追加引数...]  → 本文を $TMPD/body、ステータスを標準出力
@@ -81,10 +88,10 @@ http() {
   local method="$1" host="$2" path="$3"; shift 3
   case "$host" in *.treasuredata.com|*.treasuredata.co.jp) ;; *) die "許可されていない宛先: $host" ;; esac
   # -q: ~/.curlrc を読まない（insecure など TLS 検証を緩める設定を持ち込まない）。-q は先頭に置く必要がある
-  curl -q -sS --proto '=https' --tlsv1.2 --max-time 120 \
+  curl -q -sS --globoff --proto '=https' --tlsv1.2 --max-time 120 \
     -K <(printf 'header = "Authorization: TD1 %s"\n' "$TDX_API_KEY") \
     -H 'Accept: application/json' -A 'td-api.sh/1.0' \
-    -X "$method" -o "$TMPD/body" -w '%{http_code}' "$@" "https://$host$path"
+    -X "$method" -o "$TMPD/body" -w '%{http_code}' "$@" -- "https://$host$path"
 }
 
 # 成功(2xx)なら本文を出力、失敗ならエラー表示して終了
@@ -102,7 +109,7 @@ call() {
 # fmt <kind>  標準入力の JSON を表に整形（python3 が無ければそのまま）
 fmt() {
   if [ "$HAS_PY" = 0 ]; then cat; echo; return; fi
-  python3 -c '
+  python3 -I -c '
 import json, sys
 kind = sys.argv[1]
 raw = sys.stdin.read()
@@ -145,11 +152,13 @@ else:
 
 # ---------- SQL ガード ----------
 is_readonly_sql() {
-  # コメントを除いて1行にし、先頭キーワードと危険語を調べる（保守的に判定する）
+  # 引用文字列内の -- をコメントと誤認しないよう、コメントは削除しない。
+  # 曖昧な文面・複文は write 扱い（コメントや文字列中の危険語も保守的に拒否）。
   local s
-  s="$(sed -e 's/--.*$//' | tr '\n' ' ' | sed -E 's#/\*([^*]|\*+[^*/])*\*+/# #g' | tr '[:lower:]' '[:upper:]')"
+  s="$(tr '\n' ' ' | tr '[:lower:]' '[:upper:]' | sed -E 's/;[[:space:]]*$//')"
   printf '%s' "$s" | grep -Eq '^[[:space:](]*(SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES)[[:space:]]' || return 1
-  printf '%s' "$s" | grep -Eqw 'INSERT|DELETE|DROP|CREATE|ALTER|UPDATE|MERGE|TRUNCATE|GRANT|REVOKE|CALL|OVERWRITE' && return 1
+  printf '%s' "$s" | grep -q ';' && return 1
+  printf '%s' "$s" | grep -Eqw 'INSERT|DELETE|DROP|CREATE|ALTER|UPDATE|MERGE|TRUNCATE|GRANT|REVOKE|CALL|OVERWRITE|LOAD|EXPORT|IMPORT|EXECUTE' && return 1
   return 0
 }
 
@@ -163,7 +172,7 @@ show_result() {
   # 列名は job/show の hive_result_schema から付ける
   local header=""
   if [ "$HAS_PY" = 1 ]; then
-    header="$(call GET "$API" "/v3/job/show/$id" | python3 -c '
+    header="$(call GET "$API" "/v3/job/show/$id" | python3 -I -c '
 import json, sys, csv, io
 d = json.load(sys.stdin)
 cols = json.loads(d.get("hive_result_schema") or "[]")
@@ -184,6 +193,16 @@ b = io.StringIO(); csv.writer(b).writerow([c[0] for c in cols]); print(b.getvalu
 # ---------- コマンド ----------
 cmd="${1:-help}"; shift || true
 
+# 専用コマンドのパス成分にも URL 構文を混ぜない（汎用 GET の制限を迂回させない）。
+path_name() { [[ "${1:-}" =~ ^[A-Za-z0-9_-]+$ ]] || die "DB・テーブル・セグメントの識別子が不正です"; }
+path_id() { [[ "${1:-}" =~ ^[0-9]+$ ]] || die "ID・件数は数字で指定してください"; }
+case "$cmd" in
+  tables|query|segments) path_name "${1:-}" ;;
+  describe) path_name "${1:-}"; path_name "${2:-}" ;;
+  job-status|job-result|wf-workflows) path_id "${1:-}" ;;
+  wf-attempts) path_id "${1:-20}" ;;
+esac
+
 # ---------- 操作範囲の判定 ----------
 POLICY="${TD_WORKDIR:-$SCRIPT_DIR}/tdx_policy.conf"
 pol() {
@@ -191,6 +210,19 @@ pol() {
   case "$v" in read|write) echo "$v" ;; *) echo none ;; esac
 }
 rank() { case "$1" in write) echo 2 ;; read) echo 1 ;; *) echo 0 ;; esac; }
+# 汎用 GET もサービス名だけでは分類しない。既知の参照ルートだけを許可する。
+# 厳密なパターンにして ../、URL エンコード、curl の URL glob による別ルート化も防ぐ。
+get_category() {
+  local route="${1:-}:${2:-}" data_route cdp_route wf_route
+  data_route='^api:/v3/(database/list|table/(list/[A-Za-z0-9_-]+|show/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)|job/(status|show|result)/[0-9]+)(\?format=(csv|json|tsv))?$'
+  cdp_route='^cdp:/audiences(/[A-Za-z0-9_-]+/segments)?$'
+  wf_route='^workflow:/api/(projects(/[0-9]+/workflows)?|attempts(\?last=[0-9]+)?)$'
+  if [[ "$route" =~ $data_route ]]; then echo data
+  elif [[ "$route" =~ $cdp_route ]]; then echo cdp
+  elif [[ "$route" =~ $wf_route ]]; then echo workflow
+  else echo blocked
+  fi
+}
 CAT=""; LVL=read
 case "$cmd" in
   status|help|-h|--help) CAT=always ;;
@@ -198,20 +230,23 @@ case "$cmd" in
   query) CAT=data; printf '%s' "${2:-}" | is_readonly_sql || LVL=write ;;
   parent-segments|segments) CAT=cdp ;;
   wf-projects|wf-workflows|wf-attempts) CAT=workflow ;;
-  get) case "${1:-}" in api) CAT=data ;; cdp) CAT=cdp ;; workflow) CAT=workflow ;; *) CAT=always ;; esac ;;
-  *) CAT=always ;;   # 不明なコマンドは下の case で弾かれる
+  get) CAT="$(get_category "${1:-}" "${2:-}")" ;;
+  *) CAT=blocked ;;
 esac
 DECISION=allow; REASON=""
 if [ "$CAT" != always ]; then
-  if [ ! -f "$POLICY" ]; then DECISION=deny; REASON="tdx_policy.conf がありません。setup-tdx.sh policy で操作範囲を設定してください"
+  if [ "$CAT" = blocked ]; then DECISION=deny; REASON="分類できないコマンド・GET ルートです。既知の専用コマンドを使用してください"
+  elif [ ! -f "$POLICY" ]; then DECISION=deny; REASON="tdx_policy.conf がありません。setup-tdx.sh policy で操作範囲を設定してください"
   elif [ "$(rank "$(pol "$CAT")")" -lt "$(rank "$LVL")" ]; then DECISION=deny; REASON="操作範囲外: $CAT は '$(pol "$CAT")' まで（この操作は ${LVL}）"
   elif [ "$LVL" = write ] && [ "${TD_ALLOW_WRITE:-0}" != 1 ]; then DECISION=deny; REASON="書き込み操作です。ユーザーの了承を得てから TD_ALLOW_WRITE=1 を付けて再実行してください"
   fi
 fi
 if [ $CHECK_ONLY = 1 ]; then printf '%s\t%s/%s\t%s\n' "$DECISION" "$CAT" "$LVL" "$REASON"; [ "$DECISION" = allow ]; exit $?; fi
 if [ "$CAT" != always ]; then
-  printf '%s\t%s\t%s/%s\ttd-api.sh %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$DECISION" "$CAT" "$LVL" \
-    "$(printf '%s ' "$cmd" "$@" | tr '\n' ' ' | sed -E 's#[0-9]+/[0-9a-fA-F]{40}#***#g' | cut -c1-500)" >> "${TD_WORKDIR:-$SCRIPT_DIR}/tdx_audit.log" 2>/dev/null
+  if ! printf '%s\t%s\t%s/%s\ttd-api.sh %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$DECISION" "$CAT" "$LVL" \
+    "$(printf '%s ' "$cmd" "$@" | tr '\n' ' ' | sed -E 's#[0-9]+/[0-9a-fA-F]{40}#***#g' | cut -c1-500)" >> "${TD_WORKDIR:-$SCRIPT_DIR}/tdx_audit.log" 2>/dev/null; then
+    die "監査ログを書き込めないため実行しません"
+  fi
 fi
 [ "$DECISION" = allow ] || die "$REASON"
 
@@ -220,7 +255,7 @@ case "$cmd" in
     echo "site: $TDX_SITE ($API)"
     echo "key length: ${#TDX_API_KEY}"
     dbs="$(call GET "$API" /v3/database/list)" || exit 1
-    n="$(printf '%s' "$dbs" | { [ "$HAS_PY" = 1 ] && python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("databases",[])))' || grep -o '"name"' | wc -l; })"
+    n="$(printf '%s' "$dbs" | { [ "$HAS_PY" = 1 ] && python3 -I -c 'import json,sys; print(len(json.load(sys.stdin).get("databases",[])))' || grep -o '"name"' | wc -l; })"
     echo "auth: OK（見えるデータベース: $n 件）"
     ;;
   databases)  call GET "$API" /v3/database/list | fmt databases ;;
@@ -258,7 +293,7 @@ case "$cmd" in
       success) show_result "$id" "$max" "$out" ;;
       error|killed)
         echo "# job $id: $st" >&2
-        call GET "$API" "/v3/job/show/$id" | { [ "$HAS_PY" = 1 ] && python3 -c '
+        call GET "$API" "/v3/job/show/$id" | { [ "$HAS_PY" = 1 ] && python3 -I -c '
 import json,sys; d=json.load(sys.stdin); dbg=d.get("debug") or {}
 print((dbg.get("stderr") or dbg.get("cmdout") or "")[-2000:])' || cat; }
         exit 1 ;;
